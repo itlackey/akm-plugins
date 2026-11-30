@@ -53,6 +53,9 @@ configureRedaction(SETTINGS.redact)
 // never lands in Claude's state. The auto-feedback paths below keep the literal
 // "claude-code": they never run under Codex (see AUTO_FEEDBACK).
 const HARNESS = HARNESS_ARG === "codex" ? "codex" : "claude-code"
+// Every akm this hook starts inherits the harness, so akm attributes the call to
+// the agent: a hook process does not see the session variables akm looks for.
+process.env.AKM_AGENT_HARNESS ||= HARNESS === "codex" ? "codex" : "claude"
 const CODEX_DATA_DIR = HARNESS === "codex" ? process.env.PLUGIN_DATA?.trim() : undefined
 // os.homedir() rather than $HOME: Windows sets no HOME (USERPROFILE instead), and
 // falling back to "." would put the state directory in the project's cwd.

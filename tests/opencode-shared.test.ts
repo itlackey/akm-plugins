@@ -120,3 +120,17 @@ describe("opencode-shared stderr error", () => {
     if (!result.ok) expect(result.error).toBe("boom")
   })
 })
+
+describe("opencode-shared harness", () => {
+  const harness = (env?: Record<string, string>) =>
+    runAkm({ command: "sh", argsPrefix: ["-c", 'printf %s "$AKM_AGENT_HARNESS"'] } as never, [], { env })
+
+  it("tells every akm it starts that it runs for OpenCode", async () => {
+    expect(await harness()).toEqual({ ok: true, stdout: "opencode" })
+    expect(await harness({ PATH: process.env.PATH ?? "" })).toEqual({ ok: true, stdout: "opencode" })
+  })
+
+  it("keeps a harness the caller names", async () => {
+    expect(await harness({ AKM_AGENT_HARNESS: "other" })).toEqual({ ok: true, stdout: "other" })
+  })
+})

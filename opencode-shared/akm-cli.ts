@@ -63,8 +63,15 @@ export type ExecResolvedAkmOptions = Omit<NonNullable<Parameters<typeof execFile
   encoding: "utf8"
 }
 
+// Every akm these plugins start runs for OpenCode. The plugin lives in the
+// OpenCode server process, which carries no OPENCODE_SESSION_ID of its own, so
+// without this akm records the call as coming from an unknown source.
+function akmEnv(extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { AKM_AGENT_HARNESS: "opencode", ...process.env, ...extra }
+}
+
 export function execResolvedAkm(command: ResolvedAkmCommand, args: string[], options: ExecResolvedAkmOptions): string {
-  return execFileSync(command.command, [...command.argsPrefix, ...args], options) as string
+  return execFileSync(command.command, [...command.argsPrefix, ...args], { ...options, env: akmEnv(options.env) }) as string
 }
 
 export type AkmRunResult =
@@ -90,7 +97,7 @@ export function runAkm(command: ResolvedAkmCommand, args: string[], options: Akm
           encoding: "utf8",
           timeout: options.timeoutMs,
           cwd: options.cwd,
-          env: options.env ? { ...process.env, ...options.env } : process.env,
+          env: akmEnv(options.env),
           signal: options.signal,
           maxBuffer: 64 * 1024 * 1024,
         },
