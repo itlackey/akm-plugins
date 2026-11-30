@@ -471,6 +471,28 @@ exit 0
     expect(getFirstLogEntry(stateDir, "session.log")).toContain(`akm_missing\tpath\t${path.join(realpathSync.native(pluginRoot), "node_modules/akm-cli/dist/cli.js")}`)
   })
 
+  itPosix("tells every akm it starts which harness it runs for, so akm records the call as the agent's", () => {
+    const tempDir = makeTempDir()
+    const binDir = path.join(tempDir, "bin")
+    const calls = path.join(tempDir, "calls.txt")
+    mkdirSync(binDir, { recursive: true })
+    writeFileSync(path.join(binDir, "akm"), `#!/usr/bin/env sh\nprintf '%s\\t%s\\n' "$1" "$AKM_AGENT_HARNESS" >> ${shellQuote(calls)}\n`)
+    chmodSync(path.join(binDir, "akm"), 0o755)
+
+    for (const [flags, harness] of [[[], "claude"], [["--harness=codex"], "codex"]] as const) {
+      rmSync(calls, { force: true })
+      const stateDir = path.join(tempDir, `state-${harness}`)
+      mkdirSync(stateDir, { recursive: true })
+      runHook(["curate-prompt", ...flags], {
+        input: JSON.stringify({ session_id: `sess-${harness}`, prompt: "fix the flaky retry logic in the deploy pipeline" }),
+        env: { HOME: tempDir, PATH: `${binDir}:/usr/bin:/bin`, XDG_STATE_HOME: stateDir, PLUGIN_DATA: stateDir },
+      })
+      const lines = readFileSync(calls, "utf8").trim().split("\n")
+      expect(lines.length).toBeGreaterThan(0)
+      for (const line of lines) expect(line.split("\t")[1]).toBe(harness)
+    }
+  })
+
   it("takes the plugin root the host exports (CLAUDE_PLUGIN_ROOT, else PLUGIN_ROOT) over the directory the hook sits in", () => {
     const tempDir = makeTempDir()
     const stateDir = path.join(tempDir, "state")
