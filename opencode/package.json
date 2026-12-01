@@ -38,7 +38,7 @@
   },
   "dependencies": {
     "@opencode-ai/plugin": "^1.18.14",
-    "akm-cli": "0.10.261137"
+    "akm-cli": "0.10.261138"
   },
   "devDependencies": {
     "@types/node": "^26.1.1",
