@@ -1433,7 +1433,8 @@ function captureRetrospectiveFeedback(text: string, sid: string) {
 
 // Shared argv-building for both curate call sites (curatePrompt, sessionStart).
 function buildCurateArgs(query: string, limit: number): string[] {
-  // `agent`, not `normal`: released akm's curate `normal` adds preview and why lines (about 55% more text); a newer akm treats `agent` as its `normal`, today's agent set.
+  // `agent`, not `normal`: curate's `normal` adds preview lines. akm 0.11 removes `agent`; itlackey/akm#1933 makes curate's
+  // default return the same set, so drop `--detail agent` here when the pinned akm-cli includes it.
   return ["curate", query, "--limit", String(limit), "--detail", "agent", "-q", "--format", "text"]
 }
 
