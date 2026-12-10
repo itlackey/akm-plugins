@@ -10,7 +10,7 @@
         "source": "git-subdir",
         "url": "https://github.com/itlackey/akm-plugins.git",
         "path": "./claude",
-        "ref": "v0.10.261206"
+        "ref": "v0.10.261207-beta"
       },
       "policy": {
         "installation": "AVAILABLE",
