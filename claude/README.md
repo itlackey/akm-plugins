@@ -37,8 +37,7 @@ The hooks require Bun 1.0 or newer on `PATH`. The plugin carries its own AKM: `p
 
 AKM references use `[bundle//]conceptId[#fragment]`, for example `skills/code-review`, `memories/release-retro`, or `team-playbook//knowledge/deploy#Rollback`. Search flags use current source names: `--from local`, `--from registry`, `--from all`, or `--from <bundle-name>`.
 
-`/akm-show` accepts `--lead` plus one of `--max-tokens N` or
-`--max-chars N`. Without `--lead`, the exact selected fragment is returned (the default).
+`/akm-show` accepts `--lead` and `--max-tokens N`. Without `--lead`, the exact selected fragment is returned (the default).
 For an opaque fragment ref returned by search, `lead` returns the indexed-safe
 first fragment followed by an explicitly labelled selected match, bounded to
 3,200 characters unless overridden. Friendly authored heading selectors retain

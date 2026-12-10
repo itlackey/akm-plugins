@@ -119,8 +119,7 @@ indexed-safe context while keeping the labelled selected match last:
 akm show "<fragment-ref>" --lead --max-tokens 800 --format json -q
 ```
 
-Use at most one of `--max-tokens` and `--max-chars`; `--max-chars` requires
-`--lead`. The lead default is 3,200 characters. Prefer exact mode when older lead
+The lead default is 3,200 characters. Prefer exact mode when older lead
 text could conflict with a temporal update, and preserve `selectedRef`,
 `parentRef`, neighbor refs, token estimates, and `contextTruncated` when
 summarizing a contextual response.
