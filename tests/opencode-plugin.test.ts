@@ -625,9 +625,9 @@ describe("akm-opencode plugin", () => {
         detail: "full",
       } as any, createToolContext())
 
+      // akm 0.11 removes `--detail` on show: the tool passes no detail for `full`.
       expect(mockAkmShowUnified).toHaveBeenCalledWith({
         ref: "knowledge/deploy#akm-fragment-3-1138d4941c9a",
-        detail: "full",
       })
       expect(mockExecFileSync.mock.calls.some(([, args]) => Array.isArray(args) && args[0] === "show")).toBe(false)
       expect(JSON.parse(result).ref).toBe("knowledge/deploy#akm-fragment-3-1138d4941c9a")
