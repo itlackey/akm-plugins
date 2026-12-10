@@ -14,7 +14,7 @@ describe("opencode-shared read argv", () => {
   })
 
   it("show puts the ref first and maps summary and brief to --outline", () => {
-    expect(buildReadArgs("show", { ref: "knowledge/deploy#rollback", detail: "full" })).toEqual(["show", "knowledge/deploy#rollback", "--detail", "full", "--format", "json"])
+    expect(buildReadArgs("show", { ref: "knowledge/deploy#rollback", detail: "full" })).toEqual(["show", "knowledge/deploy#rollback", "--format", "json"])
     expect(buildReadArgs("show", { ref: "skills/a", detail: "summary" })).toEqual(["show", "skills/a", "--outline", "--format", "json"])
     expect(buildReadArgs("show", { ref: "skills/a", detail: "brief" })).toEqual(["show", "skills/a", "--outline", "--format", "json"])
     expect(() => buildReadArgs("show", { ref: "--format" })).toThrow("must not start with '-'")

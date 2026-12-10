@@ -148,8 +148,8 @@ export type ReadOperation = "search" | "show" | "curate"
  * Build the argv for the three read verbs from the plugin tool arguments.
  * Every verb is asked for `--format json`. `search` asks for `--detail full`
  * so a hit carries `description`/`tags` exactly as the in-process library
- * return did; `show` maps its `detail` (brief|normal|full, or `summary`, which
- * akm 0.10 folds into `--outline`; `brief` is the same).
+ * return did; `show` asks for `--outline` when its `detail` is `brief` or `summary`, and
+ * passes no detail otherwise (akm 0.11 removes `--detail` on `show`).
  */
 export function buildReadArgs(operation: ReadOperation, input: Record<string, unknown>): string[] {
   const str = (key: string): string | undefined => {
@@ -181,7 +181,6 @@ export function buildReadArgs(operation: ReadOperation, input: Record<string, un
     args.push("show", ref)
     const detail = str("detail")
     if (detail === "summary" || detail === "brief") args.push("--outline")
-    else if (detail) args.push("--detail", detail)
   } else {
     const query = str("query")
     if (!query) throw new Error("query is required")
