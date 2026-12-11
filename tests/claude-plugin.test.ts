@@ -1455,10 +1455,9 @@ exit 0
       return readFileSync(invokeLog, "utf8").split("\n").find((line) => line.startsWith("curate ")) ?? ""
     }
 
-    itPosix("asks curate for --detail agent, which keeps the injected text smaller than normal, as text", () => {
+    itPosix("asks curate for its default detail, which keeps the injected text smaller than normal, as text", () => {
       const call = curateInvocation()
-      expect(call).toContain("--detail agent")
-      expect(call).not.toContain("--detail normal")
+      expect(call).not.toContain("--detail")
       expect(call).toContain("--format text")
       expect(call).not.toContain("--type")
     })
@@ -1533,7 +1532,7 @@ exit 0
     expect(curatedContent).toContain("# curated") // the actual recalled content is still present
     const invocations = readFileSync(invokeLog, "utf8")
     expect(invocations).toContain("curate")
-    expect(invocations).toContain("--detail agent")
+    expect(invocations).not.toContain("--detail")
     expect(invocations).toContain("--format text")
     expect(invocations).not.toContain("--for-agent")
     expect(invocations).not.toContain("--run sess-start-1")
