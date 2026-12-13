@@ -665,9 +665,6 @@ async function runCli(client: LogCapableClient, args: string[], meta: CliLogMeta
     return JSON.stringify(command)
   }
 
-  // --format is a global flag on every 0.9.0 verb (the 0.8.0-era `akm improve`
-  // hard-reject is gone), so it is safe to auto-inject unconditionally.
-  const fullArgs = args.includes("--format") ? [...args] : [...args, "--format", "json"]
   const proposalId = args[0] === "proposal" && typeof args[2] === "string" ? args[2] : null
 
   const recordSuccess = async (stdout: string): Promise<string> => {
@@ -677,7 +674,7 @@ async function runCli(client: LogCapableClient, args: string[], meta: CliLogMeta
       sessionID: meta.sessionID,
       directory: meta.directory,
       command,
-      args: fullArgs,
+      args,
       exitCode: 0,
       stdout,
       stderr: "",
@@ -736,7 +733,7 @@ async function runCli(client: LogCapableClient, args: string[], meta: CliLogMeta
   }
 
   try {
-      const stdout = execResolvedAkm(command, fullArgs, {
+      const stdout = execResolvedAkm(command, args, {
         encoding: "utf8",
         timeout: 60_000,
         cwd: meta.directory ?? pluginDirectory,
@@ -751,7 +748,7 @@ async function runCli(client: LogCapableClient, args: string[], meta: CliLogMeta
       sessionID: meta.sessionID,
       directory: meta.directory,
         command: command.displayCommand,
-        args: fullArgs,
+        args,
       exitCode: getExecStatus(error),
       stdout: toLogString((error as { stdout?: unknown }).stdout) ?? "",
       stderr: toLogString((error as { stderr?: unknown }).stderr) ?? message,
