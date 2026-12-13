@@ -209,7 +209,7 @@ describe("Claude hooks through the manifest commands", () => {
     expect(payload.hookSpecificOutput.hookEventName).toBe("SessionStart")
     expect(payload.hookSpecificOutput.additionalContext).toContain("# AKM is available in this session")
     const calls = readCallLog(sandbox.callLog)
-    expect(calls.find((call) => call.argv[0] === "curate")?.argv[1]).toContain("release-tooling")
+    expect(calls.find((call) => call.argv[0] === "curate")?.argv.at(-1)).toContain("release-tooling")
     expect(readLines(path.join(sandbox.stateDir, "session.log"))[0]).toContain("akm_ready\tpath")
     expect(readLines(path.join(sandbox.stateDir, "events.jsonl")).map((line) => JSON.parse(line).harness)).toEqual(["claude-code"])
     // It also starts a detached `akm index`.
@@ -227,7 +227,7 @@ describe("Claude hooks through the manifest commands", () => {
     expect(payload.hookSpecificOutput.hookEventName).toBe("UserPromptSubmit")
     expect(payload.hookSpecificOutput.additionalContext).toContain("AKM PROVENANCE")
     expect(payload.hookSpecificOutput.additionalContext).toContain("commands/bump-version")
-    expect(readCallLog(sandbox.callLog).find((call) => call.argv[0] === "curate")?.argv[1]).toBe(prompt)
+    expect(readCallLog(sandbox.callLog).find((call) => call.argv[0] === "curate")?.argv.slice(-2)).toEqual(["--", prompt])
   })
 
   it("curate-prompt runs akm from a directory with a space in its path, with a multi-word query", () => {
@@ -239,7 +239,7 @@ describe("Claude hooks through the manifest commands", () => {
     const result = runHandler(handlerFor("curate-prompt"), sandbox, { ...(payloadFor("curate-prompt", sandbox) as object), prompt })
 
     expect(result.exitCode).toBe(0)
-    expect(readCallLog(sandbox.callLog).find((call) => call.argv[0] === "curate")?.argv[1]).toBe(prompt)
+    expect(readCallLog(sandbox.callLog).find((call) => call.argv[0] === "curate")?.argv.slice(-2)).toEqual(["--", prompt])
     expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain("commands/bump-version")
   })
 
@@ -255,7 +255,7 @@ describe("Claude hooks through the manifest commands", () => {
     expect(result.exitCode).toBe(0)
     expect(existsSync(marker)).toBe(false)
     const curate = readCallLog(sandbox.callLog).find((call) => call.argv[0] === "curate")
-    expect(curate?.argv[1]).toBe(IS_WINDOWS ? prompt.replace(/["%&|<>^\r\n]/g, " ") : prompt)
+    expect(curate?.argv.slice(-2)).toEqual(["--", IS_WINDOWS ? prompt.replace(/["%&|<>^\r\n]/g, " ") : prompt])
     expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain("AKM PROVENANCE")
   })
 
@@ -266,7 +266,8 @@ describe("Claude hooks through the manifest commands", () => {
 
     expect(result.exitCode).toBe(0)
     const feedback = readCallLog(sandbox.callLog).find((call) => call.argv[0] === "feedback")
-    expect(feedback?.argv.slice(0, 3)).toEqual(["feedback", "workflows/release", "--positive"])
+    expect(feedback?.argv.slice(0, 2)).toEqual(["feedback", "--positive"])
+    expect(feedback?.argv.slice(-2)).toEqual(["--", "workflows/release"])
     // The reason carries `;` and `=`, which are fine for cmd.exe, and was not mangled on the way.
     expect(feedback?.argv[feedback.argv.indexOf("--reason") + 1]).toContain("source=tool_success; confidence=")
   })
@@ -279,7 +280,9 @@ describe("Claude hooks through the manifest commands", () => {
     const result = runHandler(handlerFor("auto-feedback", "success"), sandbox, payload, { AKM_BUNDLE_DIR: fixtureStash })
 
     expect(result.exitCode).toBe(0)
-    expect(readCallLog(sandbox.callLog).find((call) => call.argv[0] === "feedback")?.argv.slice(0, 3)).toEqual(["feedback", "workflows/release", "--positive"])
+    const feedback = readCallLog(sandbox.callLog).find((call) => call.argv[0] === "feedback")
+    expect(feedback?.argv.slice(0, 2)).toEqual(["feedback", "--positive"])
+    expect(feedback?.argv.slice(-2)).toEqual(["--", "workflows/release"])
   })
 
   it("session-end starts akm index detached, and extract-session keeps akm's output in extract.log", async () => {

@@ -81,13 +81,13 @@ function decodeReadArgv(args: string[]): { verb: string; input: Record<string, u
   }
   const input: Record<string, unknown> = {}
   if (verb === "show") {
-    input.ref = args[1]
+    input.ref = args.at(-1)
     const detail = flag("--detail")
     if (detail) input.detail = detail
     if (args.includes("--outline")) input.detail = "brief"
     return { verb, input }
   }
-  input.query = args[1]
+  input.query = args.at(-1)
   if (flag("--type")) input.type = flag("--type")
   if (flag("--limit")) input.limit = Number(flag("--limit"))
   if (flag("--from")) input.source = flag("--from")
@@ -743,7 +743,7 @@ describe("akm-opencode plugin", () => {
 
       expect(mockExecFileSync).toHaveBeenCalledWith(
         akmBin,
-        ["feedback", "skills/review", "--positive", "--reason", "useful", "--format", "json"],
+        ["feedback", "--positive", "--reason", "useful", "--format", "json", "--", "skills/review"],
         expect.objectContaining({ encoding: "utf8" }),
       )
     })
@@ -765,7 +765,6 @@ describe("akm-opencode plugin", () => {
         akmBin,
         [
           "feedback",
-          "skills/review",
           "--negative",
           "--reason",
           "the deploy flag was renamed",
@@ -779,6 +778,8 @@ describe("akm-opencode plugin", () => {
           "deploy --help",
           "--format",
           "json",
+          "--",
+          "skills/review",
         ],
         expect.objectContaining({ encoding: "utf8" }),
       )
@@ -796,7 +797,7 @@ describe("akm-opencode plugin", () => {
 
       expect(mockExecFileSync).toHaveBeenCalledWith(
         akmBin,
-        ["feedback", "skills/review", "--negative", "--reason", "stale", "--format", "json"],
+        ["feedback", "--negative", "--reason", "stale", "--format", "json", "--", "skills/review"],
         expect.objectContaining({ encoding: "utf8" }),
       )
     })
@@ -900,15 +901,27 @@ describe("akm-opencode plugin", () => {
         akmBin,
         [
           "remember",
-          "Deployment needs VPN",
           "--name",
           "ops-vpn",
           "--force",
           "--format",
           "json",
+          "--",
+          "Deployment needs VPN",
         ],
         expect.objectContaining({ encoding: "utf8" }),
       )
+    })
+
+    // akm reads an argument that starts with "-" as a flag unless it comes after a literal `--`, so the content and
+    // the ref go last, after `--`, with every flag, `--format json` included, before it.
+    it("hands akm remember content and a feedback ref that start with '-' after a literal --", async () => {
+      const hooks = await AkmPlugin(createPluginInput())
+      await hooks.tool!.akm_remember.execute({ content: "- use port 8443", name: "port-note" } as any, createToolContext())
+      await hooks.tool!.akm_feedback.execute({ ref: "-drafts/plan", sentiment: "negative", note: "- wrong port" } as any, createToolContext())
+      const argsOf = (verb: string) => mockExecFileSync.mock.calls.map(([, args]) => args).find((args) => Array.isArray(args) && args.includes(verb))
+      expect(argsOf("remember")?.slice(-2)).toEqual(["--", "- use port 8443"])
+      expect(argsOf("feedback")?.slice(-2)).toEqual(["--", "-drafts/plan"])
     })
   })
 
@@ -1523,7 +1536,7 @@ describe("akm-opencode plugin", () => {
           { sessionID: `failed-ref-${index}`, messageID: "message-1", agent: "build" } as any,
           { parts: [{ type: "text", text: "thanks, that worked" }] } as any,
         )
-        expect(feedbackCalls("--positive").map(([, args]: any[]) => args[1]), label).toEqual(["skills/review"])
+        expect(feedbackCalls("--positive").map(([, args]: any[]) => args.at(-1)), label).toEqual(["skills/review"])
         mockSpawn.mockClear()
 
         mockExecFileSync.mockClear()
@@ -1536,7 +1549,7 @@ describe("akm-opencode plugin", () => {
         )
         const blamed = mockExecFileSync.mock.calls
           .filter(([, args]: any[]) => Array.isArray(args) && args.includes("feedback") && args.includes("--negative"))
-          .map(([, args]: any[]) => args[1])
+          .map(([, args]: any[]) => args.at(-1))
         expect(blamed, label).toEqual(["skills/review"])
       }
     })
@@ -1558,7 +1571,7 @@ describe("akm-opencode plugin", () => {
         { parts: [{ type: "text", text: "thanks, that worked" }] } as any,
       )
 
-      const credited = feedbackCalls("--positive").map(([, args]: any[]) => args[1])
+      const credited = feedbackCalls("--positive").map(([, args]: any[]) => args.at(-1))
       expect(credited).toContain("skills/review")
       expect(credited).toContain("knowledge/onboarding")
     })
@@ -1579,7 +1592,7 @@ describe("akm-opencode plugin", () => {
         { parts: [{ type: "text", text: "thanks, that worked" }] } as any,
       )
 
-      const credited = feedbackCalls("--positive").map(([, args]: any[]) => args[1])
+      const credited = feedbackCalls("--positive").map(([, args]: any[]) => args.at(-1))
       expect(credited).toEqual(["skills/review"])
     })
 
@@ -1598,7 +1611,7 @@ describe("akm-opencode plugin", () => {
         { parts: [{ type: "text", text: "thanks, that worked" }] } as any,
       )
 
-      const credited = feedbackCalls("--positive").map(([, args]: any[]) => args[1])
+      const credited = feedbackCalls("--positive").map(([, args]: any[]) => args.at(-1))
       expect(credited).toContain("skills/review")
       expect(credited).toContain("knowledge/second")
       expect(credited).toContain("knowledge/third")

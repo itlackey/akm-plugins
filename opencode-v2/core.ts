@@ -615,7 +615,7 @@ export function createCore(options: CoreOptions) {
           }
           args = built.args
         }
-        const result = await runAkm(command, [...args, "--format", "json"], callOptions)
+        const result = await runAkm(command, args, callOptions)
         outcome = result.ok
           ? { ok: true, text: result.stdout.trim() || JSON.stringify({ ok: true }) }
           : { ok: false, text: JSON.stringify({ ok: false, error: result.error }) }

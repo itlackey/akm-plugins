@@ -1377,7 +1377,7 @@ exit 0
       expect(remembered.memoryLog).toContain(`\tuser\tintent\tremember that ${inner}`)
       expect(readFileSync(remembered.buffer, "utf8")).toContain("user memory intent")
       expect(readFileSync(remembered.signals, "utf8")).toContain('"kind":"explicit-memory"')
-      expect(remembered.calls).toContain("feedback skills/deploy --positive")
+      expect(remembered.calls).toMatch(/^feedback --positive .* -- skills\/deploy$/m)
 
       expect(existsSync(submitPrompt(task).observations)).toBe(true)
     })
@@ -1397,7 +1397,7 @@ exit 0
       expect(buffer).toContain("user memory intent")
       expect(buffer).not.toContain("system-reminder")
       expect(readFileSync(behind.signals, "utf8")).toContain('"kind":"explicit-memory"')
-      expect(behind.calls).toContain("feedback skills/deploy --positive")
+      expect(behind.calls).toMatch(/^feedback --positive .* -- skills\/deploy$/m)
       expect(existsSync(submitPrompt(`${reminder} ${task}`).observations)).toBe(true)
     })
 
@@ -1426,7 +1426,7 @@ exit 0
 
       const curateTask = "fix the flaky retry logic in the deploy pipeline"
       const calls = submit(`<system-reminder> You are operating in a git worktree. </system-reminder> ${curateTask}`)
-      expect(calls).toContain(`curate ${curateTask} --limit`)
+      expect(calls).toMatch(new RegExp(`^curate --limit .* -- ${curateTask}$`, "m"))
       expect(calls).not.toContain("system-reminder")
       // A prompt that is nothing but blocks is still not curated.
       expect(submit("<system-reminder> You are operating in a git worktree. </system-reminder>")).toBe("")
@@ -1693,7 +1693,7 @@ exit 0
       })
 
       const recorded = readFileSync(feedbackLog, "utf8")
-      expect(recorded).toContain("feedback workflows/code-review --positive")
+      expect(recorded).toMatch(/^feedback --positive .* -- workflows\/code-review$/m)
       expect(recorded).toContain("--reason")
     }
   })
@@ -1800,8 +1800,8 @@ exit 0
     })
 
     const recorded = readFileSync(feedbackLog, "utf8")
-    expect(recorded).toContain("feedback workflows/code-review --positive")
-    expect(recorded).not.toContain("feedback memories/notes")
+    expect(recorded).toMatch(/^feedback --positive .* -- workflows\/code-review$/m)
+    expect(recorded).not.toMatch(/^feedback .* -- memories\/notes$/m)
   })
 
   itPosix("auto-feedback logs local failures instead of exiting when feedback recording fails", () => {
@@ -1842,7 +1842,7 @@ exit 0
     const feedbackLog = readLogLines(path.join(stateDir, "akm-claude/feedback.log"))
     expect(feedbackLog.some((line) => line.includes("system\tfeedback_failed\tworkflows/code-review\tsuccess"))).toBe(true)
     const sessionLog = readLogLines(path.join(stateDir, "akm-claude/session.log"))
-    expect(sessionLog.some((line) => line.includes("akm_failed\tauto-feedback") && line.includes("feedback workflows/code-review"))).toBe(true)
+    expect(sessionLog.some((line) => line.includes("akm_failed\tauto-feedback") && /feedback --positive .* -- workflows\/code-review(\t|$)/.test(line))).toBe(true)
   })
 
   itPosix("auto-feedback spends no akm call on file paths that are not refs", () => {
@@ -1942,14 +1942,14 @@ exit 0
 
     submit()
     const before = readFileSync(callLog, "utf8")
-    expect(before).toContain("show workflows/fresh")
-    expect(before).not.toContain("feedback workflows/fresh")
+    expect(before).toContain("show -- workflows/fresh")
+    expect(before).not.toMatch(/^feedback .* -- workflows\/fresh$/m)
     const feedbackLog = readLogLines(path.join(stateDir, "akm-claude/feedback.log"))
     expect(feedbackLog.some((line) => line.includes("system\tskip_unresolved\tworkflows/fresh"))).toBe(true)
 
     writeFileSync(indexed, "")
     submit()
-    expect(readFileSync(callLog, "utf8")).toContain("feedback workflows/fresh --positive")
+    expect(readFileSync(callLog, "utf8")).toMatch(/^feedback --positive .* -- workflows\/fresh$/m)
   })
 
   itPosix("auto-feedback treats a show response without a ref as unresolved, and does not cache it", () => {
@@ -2000,9 +2000,9 @@ exit 0
     submit()
 
     const calls = readFileSync(callLog, "utf8")
-    expect(calls).not.toContain("feedback knowledge/guide")
+    expect(calls).not.toMatch(/^feedback .* -- knowledge\/guide$/m)
     // Not cached: the second use probed again instead of reading the first answer.
-    expect(calls.split("\n").filter((line) => line.includes("show knowledge/guide"))).toHaveLength(2)
+    expect(calls.split("\n").filter((line) => line.includes("show -- knowledge/guide"))).toHaveLength(2)
     expect(existsSync(path.join(stateDir, "akm-claude/quality-cache.tsv"))).toBe(false)
     const feedbackLog = readLogLines(path.join(stateDir, "akm-claude/feedback.log"))
     expect(feedbackLog.filter((line) => line.includes("system\tskip_unresolved\tknowledge/guide"))).toHaveLength(2)
@@ -2070,7 +2070,7 @@ exit 0
     })
 
     const recorded = existsSync(feedbackLog) ? readFileSync(feedbackLog, "utf8") : ""
-    expect(recorded).not.toContain("feedback lessons/rollback-pattern")
+    expect(recorded).not.toMatch(/^feedback .* -- lessons\/rollback-pattern$/m)
   })
 
   itPosix("auto-feedback skips proposed-quality concept IDs", () => {
@@ -2117,8 +2117,8 @@ exit 0
 
     const calls = readFileSync(callLog, "utf8")
     // The probe call must have happened, but no feedback call should follow.
-    expect(calls).toContain("show workflows/draft-rollback")
-    expect(calls).not.toContain("feedback workflows/draft-rollback")
+    expect(calls).toContain("show -- workflows/draft-rollback")
+    expect(calls).not.toMatch(/^feedback .* -- workflows\/draft-rollback$/m)
 
     const skipLog = readLogLines(path.join(stateDir, "akm-claude/feedback.log"))
     expect(skipLog.some((line) => line.includes("skip_proposed\tworkflows/draft-rollback"))).toBe(true)
@@ -2424,7 +2424,7 @@ exit 0
     })
 
     const recorded = readFileSync(feedbackLog, "utf8")
-    expect(recorded).toContain("feedback workflows/deploy --positive")
+    expect(recorded).toMatch(/^feedback --positive .* -- workflows\/deploy$/m)
     expect(recorded).not.toContain("--run sess-scope-1")
     const feedbackEvent = readEvents(stateDir).find((event) => event.event === "feedback_recorded")
     expect(feedbackEvent.scope.run).toBe("sess-scope-1")
@@ -2478,7 +2478,7 @@ exit 0
     expect(recorded.length).toBeGreaterThan(0)
     // Every akm call ran in the payload's directory (realpath: macOS tmp dirs are symlinks).
     for (const line of recorded) expect(realpathSync(line.split("|")[0])).toBe(realpathSync(sessionDir))
-    expect(recorded.join("\n")).toContain("feedback workflows/deploy --positive")
+    expect(recorded.join("\n")).toMatch(/\|feedback --positive .* -- workflows\/deploy$/m)
     expect(recorded.join("\n")).not.toMatch(/--(user|agent|channel|run|project)\b/)
     const feedbackEvent = readEvents(stateDir).find((event) => event.event === "feedback_recorded")
     expect(feedbackEvent.scope.run).toBe("sess-scope-2")
@@ -2881,15 +2881,15 @@ exit 0
         systemRow("knowledge/rollout"),
       ])
 
-      expect(calls).toContain("feedback commands/release --positive")
-      expect(calls).toContain("feedback skills/deploy --positive")
-      expect(calls).toContain("feedback knowledge/rollout --positive")
+      expect(calls).toMatch(/^feedback --positive .* -- commands\/release$/m)
+      expect(calls).toMatch(/^feedback --positive .* -- skills\/deploy$/m)
+      expect(calls).toMatch(/^feedback --positive .* -- knowledge\/rollout$/m)
       // Distinct refs, so the repeated skills/deploy row does not push
       // commands/release out of the window and is itself submitted once.
-      expect(calls.split("feedback skills/deploy --positive").length - 1).toBe(1)
+      expect(calls.match(/^feedback --positive .* -- skills\/deploy$/gm)).toHaveLength(1)
       // Older than the last three distinct refs.
-      expect(calls).not.toContain("feedback skills/oldest")
-      expect(calls).not.toContain("feedback skills/second")
+      expect(calls).not.toMatch(/^feedback .* -- skills\/oldest$/m)
+      expect(calls).not.toMatch(/^feedback .* -- skills\/second$/m)
     })
 
     itPosix("counts a repeated ref as recently touched instead of dropping it", () => {
@@ -2905,10 +2905,17 @@ exit 0
         systemRow("skills/deploy"),
       ])
 
-      expect(calls).toContain("feedback skills/deploy --positive")
-      expect(calls).toContain("feedback knowledge/second --positive")
-      expect(calls).toContain("feedback knowledge/third --positive")
-      expect(calls).not.toContain("feedback knowledge/first")
+      expect(calls).toMatch(/^feedback --positive .* -- skills\/deploy$/m)
+      expect(calls).toMatch(/^feedback --positive .* -- knowledge\/second$/m)
+      expect(calls).toMatch(/^feedback --positive .* -- knowledge\/third$/m)
+      expect(calls).not.toMatch(/^feedback .* -- knowledge\/first$/m)
+    })
+
+    // akm's refs are bundle paths, so a file or folder whose name starts with "-" has a ref that does too, and akm reads
+    // an argument that starts with "-" as a flag unless it comes after a literal `--`.
+    itPosix("hands akm a ref that starts with '-' after a literal --", () => {
+      const calls = runRetrospective("thanks, that worked", [systemRow("-drafts/plan")])
+      expect(calls.split("\n").find((line) => line.startsWith("feedback "))).toMatch(/ -- -drafts\/plan$/)
     })
 
     itPosix("ignores refs another session touched", () => {
@@ -2920,8 +2927,8 @@ exit 0
         systemRow("skills/deploy"),
       ])
 
-      expect(calls).toContain("feedback skills/deploy --positive")
-      expect(calls).not.toContain("feedback skills/other-session")
+      expect(calls).toMatch(/^feedback --positive .* -- skills\/deploy$/m)
+      expect(calls).not.toMatch(/^feedback .* -- skills\/other-session$/m)
     })
 
     itPosix("credits nothing when the prompt payload carries no session id", () => {
@@ -2943,7 +2950,7 @@ exit 0
       // submits no feedback at all: codex-plugin.test.ts.)
       const rows = [systemRow("skills/deploy")]
 
-      expect(runRetrospective("thanks, that worked", rows)).toContain("feedback skills/deploy --positive")
+      expect(runRetrospective("thanks, that worked", rows)).toMatch(/^feedback --positive .* -- skills\/deploy$/m)
       expect(runRetrospective("thanks, that worked", rows, "sess-retro", { agent_id: "agent-1", agent_type: "worker" })).not.toContain("feedback ")
     })
 
@@ -2956,9 +2963,9 @@ exit 0
         systemRow("skills/deploy"),
       ])
 
-      expect(calls).toContain("feedback skills/deploy --positive")
+      expect(calls).toMatch(/^feedback --positive .* -- skills\/deploy$/m)
       for (const ref of ["memories/release-retro", "env/staging", "secrets/token", "lessons/rollback-pattern"]) {
-        expect(calls).not.toContain(`feedback ${ref}`)
+        expect(calls).not.toMatch(new RegExp(`^feedback .* -- ${ref}$`, "m"))
       }
     })
 
@@ -2971,8 +2978,8 @@ exit 0
         systemRow("skills/deploy"),
       ])
 
-      expect(calls).toContain("feedback skills/deploy --positive")
-      expect(calls).not.toContain("feedback skills/half")
+      expect(calls).toMatch(/^feedback --positive .* -- skills\/deploy$/m)
+      expect(calls).not.toMatch(/^feedback .* -- skills\/half$/m)
     })
 
     itPosix("reads back the session column post-tool actually writes", () => {
@@ -3018,8 +3025,8 @@ exit 0
       })
 
       const calls = existsSync(callLog) ? readFileSync(callLog, "utf8") : ""
-      expect(calls).toContain("feedback skills/deploy --positive")
-      expect(calls).not.toContain("feedback skills/elsewhere")
+      expect(calls).toMatch(/^feedback --positive .* -- skills\/deploy$/m)
+      expect(calls).not.toMatch(/^feedback .* -- skills\/elsewhere$/m)
     })
 
     itPosix("ignores user intent rows, which carry no ref column", () => {
@@ -3028,7 +3035,7 @@ exit 0
         systemRow("skills/deploy"),
       ])
 
-      expect(calls).toContain("feedback skills/deploy --positive")
+      expect(calls).toMatch(/^feedback --positive .* -- skills\/deploy$/m)
       expect(calls.split("--positive").length - 1).toBe(1)
     })
 
@@ -3082,8 +3089,8 @@ exit 0
       })
 
       const calls = existsSync(callLog) ? readFileSync(callLog, "utf8") : ""
-      expect(calls).toContain("feedback skills/deploy --positive")
-      expect(calls).not.toContain("feedback skills/elsewhere")
+      expect(calls).toMatch(/^feedback --positive .* -- skills\/deploy$/m)
+      expect(calls).not.toMatch(/^feedback .* -- skills\/elsewhere$/m)
     })
   })
 
@@ -3183,7 +3190,7 @@ exit 0
       }
 
       itPosix("plugins.autoFeedback is on by default, and only false turns it off", () => {
-        expect(submitFeedback({})).toContain("feedback workflows/deploy --positive")
+        expect(submitFeedback({})).toMatch(/^feedback --positive .* -- workflows\/deploy$/m)
         expect(submitFeedback({ plugins: { autoFeedback: true } })).toContain("--positive")
         expect(submitFeedback({ plugins: { autoFeedback: false } }).includes("--positive")).toBe(false)
         // A value that is not a boolean is ignored: the default (on) applies.
@@ -3731,9 +3738,9 @@ exit 0
 
       const calls = readFileSync(callLog, "utf8")
       // The stale cached "proposed" entry must not shadow a fresh probe.
-      expect(calls).toContain("show workflows/draft-rollback")
+      expect(calls).toContain("show -- workflows/draft-rollback")
       // Quality is no longer "proposed", so auto-feedback must proceed.
-      expect(calls).toContain("feedback workflows/draft-rollback")
+      expect(calls).toMatch(/^feedback .* -- workflows\/draft-rollback$/m)
 
       const cacheAfter = readFileSync(qualityCachePath, "utf8")
       expect(cacheAfter).not.toContain("\tproposed")
@@ -3798,9 +3805,9 @@ exit 0
 
       const calls = readFileSync(callLog, "utf8")
       // The expired entry is a miss → probe re-runs and sees "curated".
-      expect(calls).toContain("show workflows/draft-rollback")
+      expect(calls).toContain("show -- workflows/draft-rollback")
       // "curated" is not skipped, so auto-feedback proceeds.
-      expect(calls).toContain("feedback workflows/draft-rollback")
+      expect(calls).toMatch(/^feedback .* -- workflows\/draft-rollback$/m)
       // The probe result is appended as a fresh entry (newest wins on the
       // next lookup).
       const cacheAfter = readFileSync(qualityCachePath, "utf8")
@@ -3838,8 +3845,8 @@ exit 0
       // Fresh cache hit: no show probe, and the "proposed" classification
       // short-circuits the feedback submission.
       const calls = existsSync(callLog) ? readFileSync(callLog, "utf8") : ""
-      expect(calls).not.toContain("show workflows/draft-rollback")
-      expect(calls).not.toContain("feedback workflows/draft-rollback")
+      expect(calls).not.toContain("show -- workflows/draft-rollback")
+      expect(calls).not.toMatch(/^feedback .* -- workflows\/draft-rollback$/m)
       const skipLog = readLogLines(path.join(claudeStateDir, "feedback.log"))
       expect(skipLog.some((line) => line.includes("skip_proposed\tworkflows/draft-rollback"))).toBe(true)
     })
@@ -3876,8 +3883,8 @@ exit 0
       })
 
       const calls = readFileSync(callLog, "utf8")
-      expect(calls).toContain("show workflows/draft-rollback")
-      expect(calls).toContain("feedback workflows/draft-rollback")
+      expect(calls).toContain("show -- workflows/draft-rollback")
+      expect(calls).toMatch(/^feedback .* -- workflows\/draft-rollback$/m)
     })
 
     // F2-2: the retained-half computation `lines.slice(ceil(len/2))` yields

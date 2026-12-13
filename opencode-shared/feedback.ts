@@ -287,7 +287,7 @@ export function createFeedbackTracker(options: {
 // --- running feedback -----------------------------------------------------------
 
 /**
- * Fire-and-forget `akm feedback <ref> --positive --reason <note>` (detached,
+ * Fire-and-forget `akm feedback --positive --reason <note> -- <ref>` (detached,
  * unref'd, so it never stalls a turn). `onFailure` receives the reason; returns
  * false when nothing could be started. Never throws.
  */
@@ -303,7 +303,7 @@ export function spawnPositiveFeedback(
   try {
     const child = spawn(
       command.command,
-      [...command.argsPrefix, "feedback", ref, "--positive", "--reason", note, "--format", "json", "-q"],
+      [...command.argsPrefix, "feedback", "--positive", "--reason", note, "--format", "json", "-q", "--", ref],
       { detached: true, stdio: "ignore", cwd },
     )
     child.on("exit", (code, signal) => {
@@ -320,13 +320,13 @@ export function spawnPositiveFeedback(
   }
 }
 
-/** `akm feedback <ref> --negative --reason <reason>`; `ok` is the CLI's own `{ok:true}` envelope. */
+/** `akm feedback --negative --reason <reason> -- <ref>`; `ok` is the CLI's own `{ok:true}` envelope. */
 export async function submitNegativeFeedback(
   command: ResolvedAkmCommand,
   feedback: NegativeFeedback,
   options: { timeoutMs?: number; cwd?: string; packageName?: string } = {},
 ): Promise<{ ok: boolean; error?: string }> {
-  const result = await runAkm(command, ["feedback", feedback.ref, "--negative", "--reason", feedback.reason, "--format", "json"], options)
+  const result = await runAkm(command, ["feedback", "--negative", "--reason", feedback.reason, "--format", "json", "--", feedback.ref], options)
   if (!result.ok) return { ok: false, error: result.error }
   const envelope = parseToolOutput(result.stdout) as { ok?: unknown } | undefined
   return { ok: envelope?.ok === true }

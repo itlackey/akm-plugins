@@ -102,13 +102,14 @@ describe("OpenCode eval harness", () => {
       }
       expect(result.feedback).toContainEqual([
         "feedback",
-        "skills/code-review",
         "--positive",
         "--reason",
         "opencode retrospective: user confirmed it worked",
         "--format",
         "json",
         "-q",
+        "--",
+        "skills/code-review",
       ])
       expect(result.feedback.some((argv) => argv.includes("--negative"))).toBe(false)
     } finally {

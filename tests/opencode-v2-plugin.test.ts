@@ -122,7 +122,7 @@ describe("akm-opencode-v2 plugin", () => {
     const searchArgv = argv.find((a) => a[0] === "search")!
     expect(searchArgv).toEqual(expect.arrayContaining(["search", "nginx", "--limit", "3", "--include", "quality=proposed", "--detail", "full", "--format", "json"]))
     expect(searchArgv).not.toContain("--type") // "any" is a sentinel, never sent
-    expect(argv.find((a) => a[0] === "show")).toEqual(["show", "skills/nginx-proxy", "--format", "json"])
+    expect(argv.find((a) => a[0] === "show")).toEqual(["show", "--format", "json", "--", "skills/nginx-proxy"])
     expect(argv.find((a) => a[0] === "curate" && a.includes("--limit") && a.includes("2"))).toBeTruthy()
   })
 
@@ -131,13 +131,24 @@ describe("akm-opencode-v2 plugin", () => {
     expect(JSON.parse((await host.callTool("akm_remember", { content: "use port 8443", name: "port-note" })).content).ok).toBe(true)
     expect(JSON.parse((await host.callTool("akm_feedback", { ref: "skills/nginx-proxy", sentiment: "positive" })).content).ok).toBe(true)
     const argv = fake.calls()
-    expect(argv.find((a) => a[0] === "remember")).toEqual(["remember", "use port 8443", "--name", "port-note", "--format", "json"])
+    expect(argv.find((a) => a[0] === "remember")).toEqual(["remember", "--name", "port-note", "--format", "json", "--", "use port 8443"])
     expect(argv.find((a) => a[0] === "feedback")).toEqual(expect.arrayContaining(["feedback", "skills/nginx-proxy", "--positive"]))
 
     const before = fake.calls().length
     const refused = await host.callTool("akm_feedback", { ref: "skills/x", sentiment: "negative", replace: ["a"], with: [] })
     expect(JSON.parse(refused.content)).toEqual({ ok: false, error: "Each replace needs one with (got 1 replace and 0 with)." })
     expect(fake.calls().length).toBe(before)
+  })
+
+  // akm reads an argument that starts with "-" as a flag unless it comes after a literal `--`, so the content and the
+  // ref go last, after `--`, with every flag, `--format json` included, before it.
+  it("hands akm remember content and a feedback ref that start with '-' after a literal --", async () => {
+    host = await startPlugin(project)
+    await host.callTool("akm_remember", { content: "- use port 8443", name: "port-note" })
+    await host.callTool("akm_feedback", { ref: "-drafts/plan", sentiment: "negative", note: "- wrong port" })
+    const argv = fake.calls()
+    expect(argv.find((a) => a.includes("remember"))?.slice(-2)).toEqual(["--", "- use port 8443"])
+    expect(argv.find((a) => a.includes("feedback"))?.slice(-2)).toEqual(["--", "-drafts/plan"])
   })
 
   it("injects recall into the next request: curated block with provenance, standing rules, deduped", async () => {
@@ -462,7 +473,7 @@ describe("akm-opencode-v2 plugin", () => {
       await host.runToolHook("execute.after", { tool: "read", sessionID: "ses_b", id: "c", input: { path: "knowledge/real.md" }, status: "completed", result: { content: "see knowledge/real.md and knowledge/invented.md" } })
       await host.runPrompt("ses_b", "thanks, that worked")
       await settle(400)
-      expect(feedbackCalls().map((a) => a[1])).toEqual(["knowledge/real.md"])
+      expect(feedbackCalls().map((a) => a.at(-1))).toEqual(["knowledge/real.md"])
 
       await host.runToolHook("execute.after", { tool: "read", sessionID: "ses_c", id: "c", input: {}, status: "completed", result: { content: "knowledge/real.md" } })
       await host.emit({ type: "session.deleted", data: { sessionID: "ses_c" }, location: { directory: project } })
@@ -707,9 +718,9 @@ describe("akm-opencode-v2 plugin", () => {
       await host.callTool("akm_remember", { content: "note", name: "n" }, "ses_p")
       await host.callTool("akm_show", { ref: "skills/nginx-proxy" }, "ses_p")
       await host.callTool("akm_feedback", { ref: "skills/nginx-proxy", sentiment: "positive" }, "ses_p")
-      expect(argvOf("search")[0]).toEqual(["search", "nginx", "--project", "acme", "--detail", "full", "--format", "json"])
-      expect(argvOf("curate")[0]).toEqual(["curate", "configure nginx proxy", "--project", "acme", "--format", "json"])
-      expect(argvOf("remember")[0]).toEqual(["remember", "note", "--name", "n", "--project", "acme", "--format", "json"])
+      expect(argvOf("search")[0]).toEqual(["search", "--project", "acme", "--detail", "full", "--format", "json", "--", "nginx"])
+      expect(argvOf("curate")[0]).toEqual(["curate", "--project", "acme", "--format", "json", "--", "configure nginx proxy"])
+      expect(argvOf("remember")[0]).toEqual(["remember", "--name", "n", "--project", "acme", "--format", "json", "--", "note"])
       expect(argvOf("show")[0]).not.toContain("--project")
       expect(argvOf("feedback")[0]).not.toContain("--project")
 
@@ -730,9 +741,10 @@ describe("akm-opencode-v2 plugin", () => {
       await host.emit({ type: "session.execution.succeeded", data: { sessionID: "ses_x" }, location: { directory: project } })
       await settle(1000)
       const seen = readFileSync(cwdLog, "utf8").trim().split("\n").map((line) => line.split("\t"))
-      for (const verb of ["proposal extract", "proposal new", "feedback skills/nginx-proxy"]) {
+      for (const verb of ["proposal extract", "proposal new", "feedback --positive"]) {
         expect(seen.filter(([, v]) => v === verb).length).toBeGreaterThan(0)
       }
+      expect(argvOf("feedback")[0].slice(-2)).toEqual(["--", "skills/nginx-proxy"])
       for (const [dir] of seen) expect(realpathSync(dir)).toBe(realpathSync(project))
       for (const kind of ["extract", "new"]) {
         const argv = fake.calls().find((a) => a[0] === "proposal" && a[1] === kind)!
@@ -747,7 +759,7 @@ describe("akm-opencode-v2 plugin", () => {
       for (let i = 1; i <= 6; i++) host.sessions.set(`ses_l${i}`, { parentID: i === 1 ? "ses_top" : `ses_l${i - 1}`, metadata: { akm: { project: "   " } } })
       host.sessions.set("ses_l7", { parentID: "ses_l6" })
       await host.callTool("akm_search", { query: "nginx" }, "ses_l7")
-      expect(argvOf("search")[0]).toEqual(["search", "nginx", "--project", "acme", "--detail", "full", "--format", "json"])
+      expect(argvOf("search")[0]).toEqual(["search", "--project", "acme", "--detail", "full", "--format", "json", "--", "nginx"])
       // The ninth level is out of reach.
       host.sessions.set("ses_deep", { parentID: "ses_l7" })
       await host.callTool("akm_search", { query: "nginx" }, "ses_deep")
@@ -995,7 +1007,8 @@ console.log(JSON.stringify({ hits: [] }))`,
       await settle(100)
       expect(curateCalls).toEqual([])
       // Only the learning writes: a proposal, the positive feedback, the extraction. No search, show, curate, config, doctor or proposal list.
-      expect(new Set(verbs())).toEqual(new Set(["proposal new", "feedback skills/nginx-proxy", "proposal extract"]))
+      expect(new Set(verbs())).toEqual(new Set(["proposal new", "feedback --positive", "proposal extract"]))
+      expect(fake.calls().find((a) => a[0] === "feedback")?.slice(-2)).toEqual(["--", "skills/nginx-proxy"])
     })
 
     it("learning: false starts no akm write, ledger entry or extraction, while recall still happens", async () => {

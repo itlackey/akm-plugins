@@ -415,7 +415,7 @@ describe("session-start hook", () => {
     })
     expect(result.exitCode).toBe(0)
     expect(bootstrapCalls(world)).toBe(before)
-    const curate = calls(world).find((a) => a[0] === "curate" && a[1] === prompt)
+    const curate = calls(world).find((a) => a[0] === "curate" && a.at(-1) === prompt)
     expect(curate).toBeDefined()
     expect(curate?.join(" ")).toContain("--limit 5")
     const injected = result.stdout ? (JSON.parse(result.stdout).hookSpecificOutput.additionalContext as string) : ""
