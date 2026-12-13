@@ -2,6 +2,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { readVerbToolOutput } from "../opencode-shared/akm-cli"
+import { buildFeedbackArgs, buildRememberArgs } from "../opencode-shared/tools"
+import { akmResultList } from "../claude/shared/result-list"
 import { codexEffectiveCommand, codexShells, hostEnv, runClaudeHandler, substituteCodexPlaceholders, type ClaudeHandler, type CodexHandler } from "./host-runtime"
 
 // The prompt hook of each host, run the way that host runs it, against the akm-cli the plugin pins
@@ -22,9 +25,15 @@ const TIMEOUT_MS = 60_000
 const PROMPT = "help me deploy the release to production this afternoon"
 const RUNBOOK_REF = "knowledge/deployment-runbook"
 const runbookDescription = /^description: (.+)$/m.exec(readFileSync(path.join(fixtureStash, `${RUNBOOK_REF}.md`), "utf8"))?.[1] ?? ""
+// akm reads an argument that starts with "-" as a flag, and "-5 …" as short flags, unless it comes after a literal
+// `--`. A prompt can start with a list item, a long-option shape or a number, and akm's refs are bundle paths, so a
+// file or folder whose name starts with "-" has a ref that does too.
+const DASH_PROMPTS = [`- ${PROMPT}`, `--${PROMPT}`, `-5 ${PROMPT}`]
+const DASH_REF = "-drafts/rollback-notes"
 
 let root = ""
 let project = ""
+let dashProject = ""
 
 /** One home for akm and the hooks: nothing here reads the developer's config, bundles or state. */
 function env(extra: Record<string, string> = {}) {
@@ -77,6 +86,12 @@ describe.skipIf(!installed && !process.env.CI)("the prompt hooks against the pin
     project = path.join(root, "project")
     for (const dir of [project, path.join(root, "home/.config/akm"), path.join(root, "data")]) mkdirSync(dir, { recursive: true })
     cpSync(fixtureStash, path.join(root, "stash"), { recursive: true })
+    mkdirSync(path.join(root, "stash", path.dirname(DASH_REF)))
+    writeFileSync(path.join(root, "stash", `${DASH_REF}.md`), "---\nname: rollback-notes\ndescription: Notes kept in a folder whose name starts with a dash.\n---\n# Rollback notes\n")
+    // SessionStart curates from the working directory: here only a README, whose first line that is not a heading is a list item.
+    dashProject = path.join(root, "dash-project")
+    mkdirSync(dashProject)
+    writeFileSync(path.join(dashProject, "README.md"), "# Release tooling\n\n- deploy the release to production with the runbook\n")
     // No usage report from a test run, and no learning worker left behind.
     writeFileSync(path.join(root, "home/.config/akm/config.json"), JSON.stringify({ usage: { report: false }, improve: { enabled: false } }))
     const indexed = akm(["index", "-q"])
@@ -94,28 +109,82 @@ describe.skipIf(!installed && !process.env.CI)("the prompt hooks against the pin
     expect(akm(["--version"]).stdout.trim()).toContain(pinned)
   }, TIMEOUT_MS)
 
-  test("Claude Code's UserPromptSubmit hook returns each result with its description", () => {
+  for (const prompt of [PROMPT, ...DASH_PROMPTS]) {
+    const which = prompt === PROMPT ? "" : `, for a prompt that starts with ${JSON.stringify(prompt.slice(0, 2))}`
+
+    test(`Claude Code's UserPromptSubmit hook returns each result with its description${which}`, () => {
+      const manifest = JSON.parse(readFileSync(path.join(pluginRoot, ".claude-plugin/plugin.json"), "utf8"))
+      const handler = manifest.hooks.UserPromptSubmit[0].hooks[0] as ClaudeHandler
+      const result = runClaudeHandler(handler, {
+        pluginRoot,
+        cwd: project,
+        env: env({ CLAUDE_PLUGIN_DATA: path.join(root, "data") }),
+        stdin: stdin({ session_id: "real-akm-claude", cwd: project, hook_event_name: "UserPromptSubmit", prompt }),
+      })
+      expectRecall(result)
+    }, TIMEOUT_MS)
+
+    test(`Codex's UserPromptSubmit hook returns each result with its description${which}`, () => {
+      const manifest = JSON.parse(readFileSync(path.join(pluginRoot, ".codex-plugin/plugin.json"), "utf8"))
+      const handler = manifest.hooks.hooks.UserPromptSubmit[0].hooks[0] as CodexHandler
+      const pluginData = path.join(root, "data")
+      const command = substituteCodexPlaceholders(codexEffectiveCommand(handler), { pluginRoot, pluginData })
+      const result = codexShells()[0].run(command, {
+        cwd: project,
+        env: env({ PLUGIN_ROOT: pluginRoot, PLUGIN_DATA: pluginData, CLAUDE_PLUGIN_ROOT: pluginRoot, CLAUDE_PLUGIN_DATA: pluginData }),
+        stdin: stdin({ session_id: "real-akm-codex", transcript_path: null, cwd: project, hook_event_name: "UserPromptSubmit", prompt }),
+      })
+      expectRecall(result)
+    }, TIMEOUT_MS)
+  }
+
+  test("Claude Code's SessionStart hook curates from a working directory whose README starts with a list item", () => {
     const manifest = JSON.parse(readFileSync(path.join(pluginRoot, ".claude-plugin/plugin.json"), "utf8"))
-    const handler = manifest.hooks.UserPromptSubmit[0].hooks[0] as ClaudeHandler
+    const handler = manifest.hooks.SessionStart[0].hooks[0] as ClaudeHandler
     const result = runClaudeHandler(handler, {
       pluginRoot,
-      cwd: project,
+      cwd: dashProject,
       env: env({ CLAUDE_PLUGIN_DATA: path.join(root, "data") }),
-      stdin: stdin({ session_id: "real-akm-claude", cwd: project, hook_event_name: "UserPromptSubmit", prompt: PROMPT }),
+      stdin: stdin({ session_id: "real-akm-claude-start", cwd: dashProject, hook_event_name: "SessionStart", source: "startup" }),
     })
-    expectRecall(result)
+    expect(result.exitCode).toBe(0)
+    const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext as string
+    expect(context).toContain("AKM PROVENANCE")
+    expect(context).toContain(`ref: ${RUNBOOK_REF}`)
   }, TIMEOUT_MS)
 
-  test("Codex's UserPromptSubmit hook returns each result with its description", () => {
-    const manifest = JSON.parse(readFileSync(path.join(pluginRoot, ".codex-plugin/plugin.json"), "utf8"))
-    const handler = manifest.hooks.hooks.UserPromptSubmit[0].hooks[0] as CodexHandler
-    const pluginData = path.join(root, "data")
-    const command = substituteCodexPlaceholders(codexEffectiveCommand(handler), { pluginRoot, pluginData })
-    const result = codexShells()[0].run(command, {
+  // The same pinned akm behind the OpenCode plugins' read tools (opencode-shared/akm-cli.ts), which both majors use.
+  test("the OpenCode read tools hand text and refs that start with '-' to akm as text", async () => {
+    const command = { command: process.execPath, argsPrefix: [akmCli], displayCommand: akmCli }
+    // runAkm lays its env over process.env, so every akm and XDG variable inherited from it is unset here.
+    const inherited = Object.keys(process.env).filter((name) => /^(AKM_|XDG_)/.test(name))
+    const options = {
       cwd: project,
-      env: env({ PLUGIN_ROOT: pluginRoot, PLUGIN_DATA: pluginData, CLAUDE_PLUGIN_ROOT: pluginRoot, CLAUDE_PLUGIN_DATA: pluginData }),
-      stdin: stdin({ session_id: "real-akm-codex", transcript_path: null, cwd: project, hook_event_name: "UserPromptSubmit", prompt: PROMPT }),
-    })
-    expectRecall(result)
+      timeoutMs: TIMEOUT_MS,
+      env: { ...Object.fromEntries(inherited.map((name) => [name, undefined])), ...env({ AKM_CONFIG_DIR: path.join(root, "home/.config/akm") }) },
+    }
+    for (const query of DASH_PROMPTS) {
+      const search = await readVerbToolOutput(command, "search", { query, limit: 1 }, options)
+      expect(search.ok, `search ${JSON.stringify(query)}: ${search.error}`).toBe(true)
+      expect(akmResultList(JSON.parse(search.output)).map((hit) => (hit as { ref?: string }).ref)).toEqual([RUNBOOK_REF])
+      const curate = await readVerbToolOutput(command, "curate", { query }, options)
+      expect(curate.ok, `curate ${JSON.stringify(query)}: ${curate.error}`).toBe(true)
+      expect(akmResultList(JSON.parse(curate.output)).map((hit) => (hit as { ref?: string }).ref)).toContain(RUNBOOK_REF)
+    }
+    const show = await readVerbToolOutput(command, "show", { ref: DASH_REF }, options)
+    expect(show.ok, `show ${DASH_REF}: ${show.error}`).toBe(true)
+    expect(JSON.parse(show.output).ref).toBe(DASH_REF)
+  }, TIMEOUT_MS)
+
+  // The OpenCode write tools' argv (opencode-shared/tools.ts), run by the same pinned akm in this file's temp home. Last,
+  // because it writes a memory into the bundle the tests above search.
+  test("the OpenCode write tools hand content and refs that start with '-' to akm as text", () => {
+    const remember = akm(buildRememberArgs({ content: "- use port 8443", name: "port-note" }))
+    expect(remember.exitCode, remember.stderr).toBe(0)
+    expect(JSON.parse(remember.stdout).ok).toBe(true)
+    const built = buildFeedbackArgs({ ref: DASH_REF, sentiment: "positive", note: "- it helped" })
+    const feedback = akm("args" in built ? built.args : [])
+    expect(feedback.exitCode, feedback.stderr).toBe(0)
+    expect(JSON.parse(feedback.stdout).ok).toBe(true)
   }, TIMEOUT_MS)
 })

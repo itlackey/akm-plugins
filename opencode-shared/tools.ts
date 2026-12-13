@@ -152,14 +152,18 @@ export function toJsonSchema(spec: ToolSpec): Record<string, unknown> {
 
 // --- write verbs --------------------------------------------------------------
 
+// Each argv ends with `--format json`, `--`, then the content or ref: akm reads an
+// argument that starts with `-` as a flag unless it follows a `--`.
+
 export function buildRememberArgs(
   input: { content: string; name?: string; force?: boolean },
   project?: string,
 ): string[] {
-  const args = ["remember", input.content]
+  const args = ["remember"]
   if (input.name) args.push("--name", input.name)
   if (input.force) args.push("--force")
   if (project) args.push("--project", project)
+  args.push("--format", "json", "--", input.content)
   return args
 }
 
@@ -185,12 +189,13 @@ export function buildFeedbackArgs(input: FeedbackInput): { args: string[] } | { 
   if (fixes > 0 && !input.source?.trim()) {
     return { refusal: "A fix needs source: the URL, command or file that shows the correct fact." }
   }
-  const args = ["feedback", input.ref, input.sentiment === "positive" ? "--positive" : "--negative"]
+  const args = ["feedback", input.sentiment === "positive" ? "--positive" : "--negative"]
   if (input.note) args.push("--reason", input.note)
   // `--with=` and not `--with <text>`: a corrected text that starts with `-`
   // would otherwise be read as the next flag.
   for (let i = 0; i < fixes; i++) args.push("--replace", input.replace![i], `--with=${input.with![i]}`)
   if (input.source) args.push("--source", input.source)
+  args.push("--format", "json", "--", input.ref)
   return { args }
 }
 

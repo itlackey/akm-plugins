@@ -2,28 +2,52 @@ import { describe, expect, it } from "bun:test"
 import { buildReadArgs, runAkm } from "../opencode-shared/akm-cli"
 import { formatPendingProposalContext } from "../opencode-shared/learning"
 import { AKM_HINTS_PREFIX, AKM_READONLY_HINTS_PREFIX } from "../opencode-shared/recall"
-import { ASSET_TYPES, TOOL_SPECS, buildFeedbackArgs, readonlyOption, toJsonSchema, withProposedWarnings } from "../opencode-shared/tools"
+import { ASSET_TYPES, TOOL_SPECS, buildFeedbackArgs, buildRememberArgs, readonlyOption, toJsonSchema, withProposedWarnings } from "../opencode-shared/tools"
 
 // Pure argv/schema builders shared by akm-opencode (V1) and akm-opencode-v2.
 describe("opencode-shared read argv", () => {
   it("search maps tool fields to public CLI flags and asks for full JSON", () => {
     expect(buildReadArgs("search", { query: "review", type: "skill", limit: 3, source: "all", includeProposed: true })).toEqual([
-      "search", "review", "--type", "skill", "--limit", "3", "--from", "all", "--include", "quality=proposed", "--detail", "full", "--format", "json",
+      "search", "--type", "skill", "--limit", "3", "--from", "all", "--include", "quality=proposed", "--detail", "full", "--format", "json", "--", "review",
     ])
-    expect(buildReadArgs("search", {})).toEqual(["search", "", "--detail", "full", "--format", "json"])
+    expect(buildReadArgs("search", {})).toEqual(["search", "--detail", "full", "--format", "json", "--", ""])
   })
 
-  it("show puts the ref first and maps summary and brief to --outline", () => {
-    expect(buildReadArgs("show", { ref: "knowledge/deploy#rollback", detail: "full" })).toEqual(["show", "knowledge/deploy#rollback", "--format", "json"])
-    expect(buildReadArgs("show", { ref: "skills/a", detail: "summary" })).toEqual(["show", "skills/a", "--outline", "--format", "json"])
-    expect(buildReadArgs("show", { ref: "skills/a", detail: "brief" })).toEqual(["show", "skills/a", "--outline", "--format", "json"])
-    expect(() => buildReadArgs("show", { ref: "--format" })).toThrow("must not start with '-'")
+  it("show puts the ref last, after --, and maps summary and brief to --outline", () => {
+    expect(buildReadArgs("show", { ref: "knowledge/deploy#rollback", detail: "full" })).toEqual(["show", "--format", "json", "--", "knowledge/deploy#rollback"])
+    expect(buildReadArgs("show", { ref: "skills/a", detail: "summary" })).toEqual(["show", "--outline", "--format", "json", "--", "skills/a"])
+    expect(buildReadArgs("show", { ref: "skills/a", detail: "brief" })).toEqual(["show", "--outline", "--format", "json", "--", "skills/a"])
+    expect(buildReadArgs("show", { ref: "--format" })).toEqual(["show", "--format", "json", "--", "--format"])
     expect(() => buildReadArgs("show", {})).toThrow("ref is required")
   })
 
   it("curate validates the pack budget before anything runs", () => {
-    expect(buildReadArgs("curate", { query: "deploy", pack: 4096, source: "local" })).toEqual(["curate", "deploy", "--from", "local", "--max-tokens", "4096", "--format", "json"])
+    expect(buildReadArgs("curate", { query: "deploy", pack: 4096, source: "local" })).toEqual(["curate", "--from", "local", "--max-tokens", "4096", "--format", "json", "--", "deploy"])
     for (const pack of [0, -1, 1.5, "9"]) expect(() => buildReadArgs("curate", { query: "x", pack })).toThrow("pack must be a positive integer token budget")
+  })
+})
+
+// akm reads an argument that starts with "-" as a flag, and "-5 …" as short flags, unless it comes after a literal
+// `--`. So the text or ref a tool is given goes last, after `--`, with every flag before it.
+describe("text and refs that start with '-'", () => {
+  const TEXTS = ["- check the runbook", "--check the runbook", "-5 check the runbook"]
+  const REFS = ["-drafts/plan", "--x", "-5"]
+  const expectLastAfterDashes = (args: string[], value: string) => expect(args.slice(-2)).toEqual(["--", value])
+
+  it("search, curate and show", () => {
+    for (const query of TEXTS) {
+      expectLastAfterDashes(buildReadArgs("search", { query, type: "skill", limit: 3, include: ["type=session"] }), query)
+      expectLastAfterDashes(buildReadArgs("curate", { query, source: "local", pack: 4096 }), query)
+    }
+    for (const ref of REFS) expectLastAfterDashes(buildReadArgs("show", { ref, detail: "summary" }), ref)
+  })
+
+  it("remember and feedback", () => {
+    for (const content of TEXTS) expectLastAfterDashes(buildRememberArgs({ content, name: "runbook", force: true }, "acme"), content)
+    for (const ref of REFS) {
+      const built = buildFeedbackArgs({ ref, sentiment: "negative", note: "- stale", replace: ["old"], with: ["-new"], source: "docs" })
+      expectLastAfterDashes("args" in built ? built.args : [], ref)
+    }
   })
 })
 
@@ -42,7 +66,7 @@ describe("opencode-shared tools", () => {
 
   it("builds feedback argv, with = for corrections that start with a dash", () => {
     expect(buildFeedbackArgs({ ref: "skills/a", sentiment: "negative", note: "stale", replace: ["old"], with: ["-new"], source: "docs" })).toEqual({
-      args: ["feedback", "skills/a", "--negative", "--reason", "stale", "--replace", "old", "--with=-new", "--source", "docs"],
+      args: ["feedback", "--negative", "--reason", "stale", "--replace", "old", "--with=-new", "--source", "docs", "--format", "json", "--", "skills/a"],
     })
     expect(buildFeedbackArgs({ ref: "a", sentiment: "positive", replace: ["x"], with: ["y"], source: "s" })).toEqual({ refusal: "replace, with and source are only for negative feedback." })
     expect(buildFeedbackArgs({ ref: "a", sentiment: "negative", replace: ["x"], with: ["y"] })).toEqual({ refusal: "A fix needs source: the URL, command or file that shows the correct fact." })
@@ -97,7 +121,7 @@ describe("additive include selectors", () => {
     for (const operation of ["search", "curate"] as const) {
       const args = buildReadArgs(operation, { query: "deploy nginx proxy", project: "acme", include: ["quality=proposed", "type=session"] })
       expect(args).toContain("--project")
-      expect(args.slice(-6)).toEqual(["--include", "quality=proposed", "--include", "type=session", "--format", "json"])
+      expect(args.slice(-8)).toEqual(["--include", "quality=proposed", "--include", "type=session", "--format", "json", "--", "deploy nginx proxy"])
       expect(args).not.toContain("--include-proposed")
     }
   })

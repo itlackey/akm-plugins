@@ -496,7 +496,7 @@ const pendingProposals = createPendingProposals({
 // session touched. The decision is the shared tracker's; the call is ours so it
 // keeps this plugin's command logging and telemetry.
 async function recordNegativeFeedback(client: LogCapableClient, sessionID: string, negative: NegativeFeedback) {
-  const raw = await runCli(client, ["feedback", negative.ref, "--negative", "--reason", negative.reason], {
+  const raw = await runCli(client, ["feedback", "--negative", "--reason", negative.reason, "--format", "json", "--", negative.ref], {
     toolName: "akm_feedback",
     sessionID,
   })

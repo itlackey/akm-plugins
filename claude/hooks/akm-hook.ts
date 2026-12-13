@@ -939,7 +939,7 @@ function refQuality(ref: string): string {
       break
     }
   }
-  const shown = safeJsonParse<Record<string, unknown>>(akmRun(["--format", "json", "-q", "show", ref]))
+  const shown = safeJsonParse<Record<string, unknown>>(akmRun(["--format", "json", "-q", "show", "--", ref]))
   // akm prints nothing on stdout for a ref it cannot resolve (not indexed yet,
   // ambiguous, an unconfigured bundle, a timeout), and `akm feedback` rejects
   // the same ref. So does a file that is no asset: `akm show scripts/x.html`
@@ -1312,7 +1312,7 @@ function autoFeedback() {
       })
       continue
     }
-    const result = akmRun(["feedback", ref, "--positive", "--reason", redactSecrets(signal.note).text, "--format", "json", "-q"])
+    const result = akmRun(["feedback", "--positive", "--reason", redactSecrets(signal.note).text, "--format", "json", "-q", "--", ref])
     if (!result.trim()) appendLog(FEEDBACK_LOG, "system", "feedback_failed", ref, statusText, "empty stdout from akm feedback")
     else {
       writeMemoryEvent({
@@ -1412,7 +1412,7 @@ function captureRetrospectiveFeedback(text: string, sid: string) {
     })
     if (!shouldSubmitAutomaticFeedback(signal)) continue
     const result = akmRun(
-      ["feedback", ref, "--positive", "--reason", redactSecrets(signal.note).text, "--format", "json", "-q"],
+      ["feedback", "--positive", "--reason", redactSecrets(signal.note).text, "--format", "json", "-q", "--", ref],
       undefined,
       { timeoutMs: remainingMs },
     )
@@ -1434,7 +1434,8 @@ function captureRetrospectiveFeedback(text: string, sid: string) {
 // Shared argv-building for both curate call sites (curatePrompt, sessionStart).
 function buildCurateArgs(query: string, limit: number): string[] {
   // No `--detail`: curate's default returns the agent field set (itlackey/akm#1933); `normal` adds preview lines.
-  return ["curate", query, "--limit", String(limit), "-q", "--format", "text"]
+  // The query goes last, after `--`: akm reads an argument that starts with "-" as a flag unless it follows a `--`.
+  return ["curate", "--limit", String(limit), "-q", "--format", "text", "--", query]
 }
 
 function curatePrompt(): string {

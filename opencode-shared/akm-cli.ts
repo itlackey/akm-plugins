@@ -149,7 +149,9 @@ export type ReadOperation = "search" | "show" | "curate"
  * Every verb is asked for `--format json`. `search` asks for `--detail full`
  * so a hit carries `description`/`tags` exactly as the in-process library
  * return did; `show` asks for `--outline` when its `detail` is `brief` or `summary`, and
- * passes no detail otherwise (akm 0.11 removes `--detail` on `show`).
+ * passes no detail otherwise (akm 0.11 removes `--detail` on `show`). The query
+ * or ref goes last, after `--`: akm reads an argument that starts with `-` as a
+ * flag unless it follows a `--`.
  */
 export function buildReadArgs(operation: ReadOperation, input: Record<string, unknown>): string[] {
   const str = (key: string): string | undefined => {
@@ -161,8 +163,10 @@ export function buildReadArgs(operation: ReadOperation, input: Record<string, un
     return typeof value === "number" && Number.isFinite(value) ? value : undefined
   }
   const args: string[] = []
+  let positional: string
   if (operation === "search") {
-    args.push("search", str("query") ?? "")
+    args.push("search")
+    positional = str("query") ?? ""
     const type = str("type")
     if (type) args.push("--type", type)
     const limit = num("limit")
@@ -176,9 +180,8 @@ export function buildReadArgs(operation: ReadOperation, input: Record<string, un
   } else if (operation === "show") {
     const ref = str("ref")
     if (!ref) throw new Error("ref is required")
-    // A ref is never a flag; refuse one that would be read as one.
-    if (ref.startsWith("-")) throw new Error("ref must not start with '-'")
-    args.push("show", ref)
+    args.push("show")
+    positional = ref
     const detail = str("detail")
     if (detail === "summary" || detail === "brief") args.push("--outline")
   } else {
@@ -188,7 +191,8 @@ export function buildReadArgs(operation: ReadOperation, input: Record<string, un
     if (pack !== undefined && (typeof pack !== "number" || !Number.isInteger(pack) || pack <= 0)) {
       throw new Error("pack must be a positive integer token budget")
     }
-    args.push("curate", query)
+    args.push("curate")
+    positional = query
     const type = str("type")
     if (type) args.push("--type", type)
     const limit = num("limit")
@@ -205,7 +209,7 @@ export function buildReadArgs(operation: ReadOperation, input: Record<string, un
     }
     for (const selector of input.include) args.push("--include", selector)
   }
-  args.push("--format", "json")
+  args.push("--format", "json", "--", positional)
   return args
 }
 

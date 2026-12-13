@@ -108,9 +108,9 @@ function readEmittedFeedback(callLog: string): Array<{ ref: string; sentiment: "
     const positive = call.argv.includes("--positive")
     const negative = call.argv.includes("--negative")
     if (!positive && !negative) continue
-    // The ref is the argument after the verb. Its first folder says nothing about
+    // The ref is the last argument, after `--`. Its first folder says nothing about
     // its type (akm#1432), so any ref akm accepts counts.
-    const ref = akmRefFromValue(call.argv[call.argv.indexOf("feedback") + 1])
+    const ref = akmRefFromValue(call.argv.at(-1))
     if (!ref) continue
     out.push({ ref, sentiment: positive ? "positive" : "negative" })
   }

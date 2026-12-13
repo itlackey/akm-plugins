@@ -158,7 +158,7 @@ describe.skipIf(!claudeBin)("the real Claude Code", () => {
       // UserPromptSubmit: the prompt was recorded and handed to akm to curate.
       expect(readFileSync(path.join(stateDir, "feedback.log"), "utf8")).toContain(`user\tprompt\t${prompt}`)
       const calls = readCallLog(sandbox.callLog)
-      expect(calls.find((call) => call.argv[0] === "curate" && call.argv[1] === prompt)).toBeTruthy()
+      expect(calls.find((call) => call.argv[0] === "curate" && call.argv.at(-1) === prompt)).toBeTruthy()
       expect(lines(path.join(stateDir, "events.jsonl")).map((line) => JSON.parse(line).harness)).not.toContain("codex")
       // SessionEnd: the reindex it starts detached outlives Claude Code's own hook runner.
       expect(debug).toMatch(/SessionEnd:other \[bun \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/akm-hook\.ts session-end\] completed with status 0/)
@@ -290,7 +290,7 @@ describe.skipIf(!codexBin)("the real Codex", () => {
         expect(events.every((event) => event.harness === "codex")).toBe(true)
         expect(new Set(events.map((event) => event.sessionId)).size).toBe(1)
         const calls = readCallLog(sandbox.callLog)
-        expect(calls.find((call) => call.argv[0] === "curate" && call.argv[1] === prompt)).toBeTruthy()
+        expect(calls.find((call) => call.argv[0] === "curate" && call.argv.at(-1) === prompt)).toBeTruthy()
         expect(readFileSync(path.join(dataDir, "feedback.log"), "utf8")).toContain(`user\tprompt\t${prompt}`)
         // Nothing of Codex's went to Claude's state.
         expect(existsSync(path.join(sandbox.xdgState, "akm-claude"))).toBe(false)

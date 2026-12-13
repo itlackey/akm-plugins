@@ -461,7 +461,7 @@ describe("Codex hook runtime", () => {
     expect(payload.hookSpecificOutput.additionalContext).toContain("commands/bump-version")
     // The prompt Codex sent is the query akm curate received.
     const curate = readCallLog(sandbox.callLog).find((call) => call.argv[0] === "curate")
-    expect(curate?.argv[1]).toBe(prompt)
+    expect(curate?.argv.slice(-2)).toEqual(["--", prompt])
 
     // Everything the hook wrote is under PLUGIN_DATA, keyed by Codex's session id
     // and labelled Codex. events.jsonl in particular used to follow
@@ -563,7 +563,7 @@ describe("Codex hook runtime", () => {
     expect(payload.hookSpecificOutput.additionalContext).toContain("# AKM is available in this session")
     expect(payload.hookSpecificOutput.additionalContext).toContain("The public plugin surface is limited to search, show, curate, feedback, and remember.")
     expect(payload.hookSpecificOutput.additionalContext).toContain(`\`akm\` means \`bun "${path.join(sandbox.pluginRoot, "node_modules/akm-cli/dist/cli.js")}"\``)
-    expect(readCallLog(sandbox.callLog).find((call) => call.argv[0] === "curate")?.argv[1]).toContain("release-tooling")
+    expect(readCallLog(sandbox.callLog).find((call) => call.argv[0] === "curate")?.argv.at(-1)).toContain("release-tooling")
 
     expect(readLines(path.join(sandbox.dataDir, "session.log"))[0]).toContain("akm_ready\tpath")
     const events = readEvents(sandbox.dataDir)
@@ -671,7 +671,7 @@ console.log(JSON.stringify({ ok: true, ref: "instructions/use-pnpm", proposal: {
       const payload = expectCodexOutput(result.stdout, "UserPromptSubmit")
       expect({ shell: shell.name, dash: payload.hookSpecificOutput.additionalContext.includes("\u2014") }).toEqual({ shell: shell.name, dash: true })
       // What Codex sent on stdin arrived intact too.
-      expect(readCallLog(sandbox.callLog).find((call) => call.argv[0] === "curate")?.argv[1]).toBe(prompt)
+      expect(readCallLog(sandbox.callLog).find((call) => call.argv[0] === "curate")?.argv.slice(-2)).toEqual(["--", prompt])
     }
   })
 

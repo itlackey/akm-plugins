@@ -328,6 +328,10 @@ try {
 const args = []
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i]
+  if (a === "--") {
+    args.push(...argv.slice(i))
+    break
+  }
   if (a === "--format" || a === "--detail") {
     i++
     continue
@@ -424,6 +428,11 @@ function nonFlagArgs() {
   const out = []
   for (let i = 0; i < tail.length; i++) {
     const a = tail[i]
+    // As in akm, every token after \`--\` is a positional, even one that starts with "-".
+    if (a === "--") {
+      out.push(...tail.slice(i + 1))
+      break
+    }
     if (a === "--limit" || a === "--type" || a === "--from" || a === "--name" || a === "--reason" || a === "--run" || a === "--scope" || a === "--project" || a === "--format" || a === "--detail") {
       i++
       continue
