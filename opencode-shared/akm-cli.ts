@@ -8,7 +8,7 @@
 // the caller logs it through its host's logging channel.
 import { execFile, execFileSync } from "node:child_process"
 import { createRequire } from "node:module"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 
 export type CliError = { ok: false; error: string }
@@ -19,6 +19,11 @@ export type ResolvedAkmCommand = {
   displayCommand: string
 }
 
+/** What starts akm-cli's bin script where its shebang cannot: the interpreter the shebang names. */
+const AKM_INTERPRETER = "node"
+/** What starts it on a machine that has no `node`: akm-cli's launcher also runs under Bun. */
+const AKM_FALLBACK_INTERPRETER = "bun"
+
 export function isCliError(value: unknown): value is CliError {
   return !!value && typeof value === "object" && (value as { ok?: unknown }).ok === false
     && typeof (value as { error?: unknown }).error === "string"
@@ -26,6 +31,11 @@ export function isCliError(value: unknown): value is CliError {
 
 export function formatCliError(error: unknown, packageName = "akm-opencode"): string {
   if (error && typeof error === "object" && "code" in error && (error as { code?: unknown }).code === "ENOENT") {
+    // The file that was not found is `node` itself, which resolveAkmCommand names only when there is no `bun` either:
+    // reinstalling the plugin would not help.
+    if ((error as { path?: unknown }).path === AKM_INTERPRETER) {
+      return "Neither Node.js nor Bun was found on PATH. On Windows the akm-cli dependency is started with node (22.15 or newer), or with bun when there is no node: install Node.js, then restart OpenCode."
+    }
     return `The akm-cli dependency could not be executed. Reinstall the ${packageName} plugin so the package manager installs it.`
   }
   return error instanceof Error ? error.message : String(error)
@@ -37,11 +47,29 @@ export function formatCliError(error: unknown, packageName = "akm-opencode"): st
  * created its `bin` entry. `moduleUrl` is the caller's `import.meta.url`:
  * resolution must start from the plugin package, not from this shared file.
  *
+ * That bin is a `#!/usr/bin/env node` script with no file extension. Linux and
+ * macOS read the shebang, so there the script is the command. Windows has no
+ * shebang and cannot start the file (ENOENT), so there the command is `node`,
+ * found on PATH, with the script as its first argument: what the package
+ * manager's own `akm.cmd` runs, without the batch file, which cannot be exec'd
+ * without a shell (EINVAL) and whose cmd.exe would re-parse the user's text.
+ * `process.execPath` is not that interpreter: inside OpenCode it is OpenCode.
+ *
+ * akm-cli's launcher also runs under Bun. On a machine whose PATH (`searchPath`)
+ * has a `bun` and no `node`, on any platform, the command is `bun` with the
+ * script as its first argument. With neither, it stays the `node` form, so the
+ * failure names Node.js.
+ *
  * `AKM_OPENCODE_CLI` is the one seam: an explicit absolute path to an akm
  * executable, exec'd as-is (the eval harness points it at its deterministic
  * shim). It is not discovery — nothing is searched for.
  */
-export function resolveAkmCommand(moduleUrl: string, packageName = "akm-opencode"): ResolvedAkmCommand | CliError {
+export function resolveAkmCommand(
+  moduleUrl: string,
+  packageName = "akm-opencode",
+  platform: string = process.platform,
+  searchPath: string = processPath(),
+): ResolvedAkmCommand | CliError {
   const override = process.env.AKM_OPENCODE_CLI?.trim()
   if (override) return { command: override, argsPrefix: [], displayCommand: override }
   try {
@@ -49,14 +77,27 @@ export function resolveAkmCommand(moduleUrl: string, packageName = "akm-opencode
     const bin = JSON.parse(readFileSync(manifestPath, "utf8")).bin
     const relative = typeof bin === "string" ? bin : bin?.akm
     if (!relative) throw new Error("akm-cli declares no 'akm' bin")
-    const command = path.resolve(path.dirname(manifestPath), relative)
-    return { command, argsPrefix: [], displayCommand: command }
+    const script = path.resolve(path.dirname(manifestPath), relative)
+    const interpreter = !onPath(AKM_INTERPRETER, searchPath) && onPath(AKM_FALLBACK_INTERPRETER, searchPath) ? AKM_FALLBACK_INTERPRETER : AKM_INTERPRETER
+    if (platform === "win32" || interpreter === AKM_FALLBACK_INTERPRETER) return { command: interpreter, argsPrefix: [script], displayCommand: script }
+    return { command: script, argsPrefix: [], displayCommand: script }
   } catch (error) {
     return {
       ok: false,
       error: `The 'akm-cli' dependency could not be resolved (${error instanceof Error ? error.message : String(error)}). Reinstall the ${packageName} plugin so the package manager installs it.`,
     }
   }
+}
+
+/** PATH as this process has it. Windows names it `Path`. */
+function processPath(): string {
+  const name = Object.keys(process.env).find((key) => key.toUpperCase() === "PATH")
+  return (name && process.env[name]) || ""
+}
+
+/** Whether a directory of `searchPath` holds the program `name` (`name.exe` on Windows). */
+function onPath(name: string, searchPath: string): boolean {
+  return searchPath.split(path.delimiter).some((dir) => dir !== "" && (existsSync(path.join(dir, name)) || existsSync(path.join(dir, `${name}.exe`))))
 }
 
 export type ExecResolvedAkmOptions = Omit<NonNullable<Parameters<typeof execFileSync>[2]>, "encoding"> & {

@@ -73,7 +73,8 @@ jobs:
   # executes them (Claude Code spawns `bun` with no shell; Codex hands the Windows
   # command to PowerShell or cmd.exe), against a fake akm that is akm.cmd. Tests that
   # need a POSIX sh fake are skipped by name; see tests/host-runtime.ts. The OpenCode
-  # plugin and the real-akm contract test are not hook tests and stay on Linux.
+  # plugin and the real-akm contract test are not hook tests and stay on Linux, apart
+  # from how the OpenCode plugins start their akm-cli, which differs on Windows.
   windows:
     runs-on: windows-latest
     steps:
@@ -83,6 +84,17 @@ jobs:
 
       - name: Run hook tests
         run: bun test --timeout 60000 tests/claude-plugin.test.ts tests/codex-plugin.test.ts tests/hook-commands.test.ts tests/akm-availability.test.ts tests/ref-extraction.test.ts tests/ref-resolver-contract.test.ts tests/learning-signals.test.ts tests/recall-policy.test.ts tests/redaction.test.ts tests/version-policy.test.ts
+
+      # Windows cannot start akm-cli's extensionless `#!/usr/bin/env node` bin, so the OpenCode plugins start it with
+      # node there (opencode-shared/akm-cli.ts). This installs the akm-cli the V2 package pins and starts it that way,
+      # then again with bun off PATH (akm on Node alone, which is what an OpenCode Desktop machine without Bun runs)
+      # and with node off PATH (a machine with Bun alone, where the plugins start it with bun).
+      - name: Install opencode-v2 plugin deps
+        working-directory: opencode-v2
+        run: bun install --frozen-lockfile
+
+      - name: Start the OpenCode plugins' akm
+        run: bun test --timeout 120000 tests/opencode-akm-command.test.ts
 
       # The real hosts, started offline against this checkout's plugin (tests/real-hosts.test.ts):
       # no login and no model call. `claude -p` runs its SessionStart, UserPromptSubmit and SessionEnd
