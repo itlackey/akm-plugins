@@ -87,7 +87,8 @@ jobs:
 
       # Windows cannot start akm-cli's extensionless `#!/usr/bin/env node` bin, so the OpenCode plugins start it with
       # node there (opencode-shared/akm-cli.ts). This installs the akm-cli the V2 package pins and starts it that way,
-      # then again with bun off PATH: akm on Node alone, which is what an OpenCode Desktop machine without Bun runs.
+      # then again with bun off PATH (akm on Node alone, which is what an OpenCode Desktop machine without Bun runs)
+      # and with node off PATH (a machine with Bun alone, where the plugins start it with bun).
       - name: Install opencode-v2 plugin deps
         working-directory: opencode-v2
         run: bun install --frozen-lockfile
