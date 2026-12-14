@@ -86,7 +86,8 @@ jobs:
         run: bun test --timeout 60000 tests/claude-plugin.test.ts tests/codex-plugin.test.ts tests/hook-commands.test.ts tests/akm-availability.test.ts tests/ref-extraction.test.ts tests/ref-resolver-contract.test.ts tests/learning-signals.test.ts tests/recall-policy.test.ts tests/redaction.test.ts tests/version-policy.test.ts
 
       # Windows cannot start akm-cli's extensionless `#!/usr/bin/env node` bin, so the OpenCode plugins start it with
-      # node there (opencode-shared/akm-cli.ts). This installs the akm-cli the V2 package pins and starts it that way.
+      # node there (opencode-shared/akm-cli.ts). This installs the akm-cli the V2 package pins and starts it that way,
+      # then again with bun off PATH: akm on Node alone, which is what an OpenCode Desktop machine without Bun runs.
       - name: Install opencode-v2 plugin deps
         working-directory: opencode-v2
         run: bun install --frozen-lockfile
