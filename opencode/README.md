@@ -16,6 +16,8 @@ Add the plugin to `opencode.json`:
 
 The bare name resolves to the `latest` tag, which is still a stable 0.9 build. For the AKM 0.10 plugin use `"akm-opencode@next"` (the prerelease channel) or an exact version such as `"akm-opencode@0.10.261002-beta"`. To update, run `akm upgrade --channel next`, or close OpenCode and run `opencode plugin akm-opencode@<version> -g -f` with an exact version (a tag spec like `@next` reuses its cache directory and is not refreshed).
 
+`akm-cli` starts on Node.js 22.15 or newer, which must be on `PATH`. On Windows, which cannot start `akm-cli`'s extensionless `dist/akm` script directly, the plugin runs it as `node <akm-cli>/dist/akm`.
+
 ## Tools
 
 | Tool | Description |
@@ -109,7 +111,7 @@ The variables that remain are not settings:
 | --- | --- |
 | `AKM_CONFIG_DIR` | Where akm's `config.json` is (akm's own location variable). |
 | `AKM_BUNDLE_DIR` | Absolute path to the AKM bundle root (akm's own variable). When unset the plugin discovers it once per process by running `akm doctor info`. The resolved value is exported to shell tools. |
-| `AKM_OPENCODE_CLI` | Absolute path to an `akm` executable to run instead of the `akm-cli` dependency, exec'd as-is. Set by akm and by the eval harness. |
+| `AKM_OPENCODE_CLI` | Absolute path to an `akm` executable to run instead of the `akm-cli` dependency, exec'd as-is. Set by akm and by the eval harness. On Windows it has to be a program Windows can start itself, such as an `.exe`. |
 
 ## Usage
 

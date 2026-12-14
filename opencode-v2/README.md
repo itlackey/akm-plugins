@@ -25,7 +25,7 @@ Add the plugin to your OpenCode 2 configuration (the `plugins` array in `opencod
 
 Use `@next` (the prerelease channel) or an exact version such as `akm-opencode-v2@0.10.261002-beta`, not the bare name. OpenCode 2 resolves a bare name to `*`, which excludes prereleases, and every published `akm-opencode-v2` version is a prerelease, so `akm-opencode-v2` alone fails with `No matching version found for akm-opencode-v2@*`.
 
-The `akm-cli` pinned in `package.json` is installed with the plugin and is the `akm` it runs (set `AKM_OPENCODE_CLI` to an absolute path to use another executable). `@opencode/plugin` and `effect` are peer dependencies: OpenCode supplies its own copies at load time, so they are external to the published bundle.
+The `akm-cli` pinned in `package.json` is installed with the plugin and is the `akm` it runs (set `AKM_OPENCODE_CLI` to an absolute path to use another executable). `akm-cli` starts on Node.js 22.15 or newer, which must be on `PATH`. On Windows, which cannot start `akm-cli`'s extensionless `dist/akm` script directly, the plugin runs it as `node <akm-cli>/dist/akm`. `@opencode/plugin` and `effect` are peer dependencies: OpenCode supplies its own copies at load time, so they are external to the published bundle.
 
 ## Tools
 
@@ -102,7 +102,7 @@ The settings are the `plugins` section of akm's own `config.json` (`AKM_CONFIG_D
 | Variable | Purpose |
 | --- | --- |
 | `AKM_CONFIG_DIR` | Where akm's `config.json` is (akm's own location variable). |
-| `AKM_OPENCODE_CLI` | Absolute path to an `akm` executable to run instead of the `akm-cli` dependency. |
+| `AKM_OPENCODE_CLI` | Absolute path to an `akm` executable to run instead of the `akm-cli` dependency, exec'd as-is. On Windows it has to be a program Windows can start itself, such as an `.exe`. |
 | `AKM_BUNDLE_DIR` | Bundle location exported to shells and used to validate refs; otherwise asked from `akm doctor info`. |
 
 ## Compatibility and updating
