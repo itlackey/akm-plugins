@@ -5,7 +5,7 @@
     "": {
       "name": "akm-claude",
       "dependencies": {
-        "akm-cli": "0.10.261208",
+        "akm-cli": "0.10.261209",
       },
     },
   },
@@ -20,7 +20,7 @@
 
     "@nodable/entities": ["@nodable/entities@3.1.0", "", {}, "sha512-LsS/DjHr+uDM647Gru/cA8+J3a3HfhttwCKLyuoyN7yXTFCxKBtSgMQBvrW9yNPa2/zDRUNuGPaH5QUFoa4arQ=="],
 
-    "akm-cli": ["akm-cli@0.10.261208", "", { "dependencies": { "@clack/prompts": "1.9.0", "@huggingface/tokenizers": "0.1.3", "@mixmark-io/domino": "2.3.0", "citty": "0.2.2", "dotenv": "17.4.2", "fast-xml-parser": "5.12.1", "jsonc-parser": "3.3.1", "marked": "18.4.1", "semver": "7.8.6", "smol-toml": "1.9.1", "turndown": "7.2.5", "yaml": "2.9.1", "zod": "4.6.7" }, "optionalDependencies": { "better-sqlite3": "13.0.3", "sqlite-vec": "0.1.9" }, "bin": { "akm": "dist/akm" } }, "sha512-1lMWd9YHydOaV7Npe4ryP8xBzGNxxNzLzawCE5EvUhgDqpCa4WTxrpsLHVkK2OYnagTJjGrfCEHdSIiO9TulXw=="],
+    "akm-cli": ["akm-cli@0.10.261209", "", { "dependencies": { "@clack/prompts": "1.9.0", "@huggingface/tokenizers": "0.1.3", "@mixmark-io/domino": "2.3.0", "citty": "0.2.2", "dotenv": "17.4.2", "fast-xml-parser": "5.12.1", "jsonc-parser": "3.3.1", "marked": "18.4.1", "semver": "7.8.6", "smol-toml": "1.9.1", "turndown": "7.2.5", "yaml": "2.9.1", "zod": "4.6.7" }, "optionalDependencies": { "better-sqlite3": "13.0.3", "sqlite-vec": "0.1.9" }, "bin": { "akm": "dist/akm" } }, "sha512-XryoGe9eFz/+uuF3iLa3Kw/+Yl4qCaihQ8We1DyWpIavhpiPIP2nSM4bumS/o1IslaCLwmoIsLldKzSlOctoog=="],
 
     "anynum": ["anynum@1.0.1", "", {}, "sha512-N6//FLET/tXYNM/F6ABca1oH6fWB+KlTt909Le28WMDBk8oaT4vY17DCrwg2MvmuqUKt3Ni4N5dGJ/EoBgcO6A=="],
 
