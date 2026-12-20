@@ -39,7 +39,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "akm-cli": "0.10.261209"
+    "akm-cli": "0.10.261210"
   },
   "peerDependencies": {
     "@opencode/plugin": "2.1.4",
