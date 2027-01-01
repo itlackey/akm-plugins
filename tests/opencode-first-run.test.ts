@@ -10,7 +10,7 @@ import { startPlugin } from "../opencode-v2/testing"
 const repoRoot = path.resolve(import.meta.dir, "..")
 const root = mkdtempSync(path.join(tmpdir(), "akm-opencode-first-run-"))
 const TIMEOUT_MS = 60_000
-const NOTE = "AKM was not set up, so the plugin set it up"
+const NOTE = "AKM was not set up, so the plugin created your bundle at"
 const VARS = ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "AKM_CONFIG_DIR", "AKM_BUNDLE_DIR", "AKM_OPENCODE_CLI"]
 const saved: Record<string, string | undefined> = {}
 let home = ""
@@ -60,7 +60,8 @@ function expectBefore(pkg: string) {
 function expectAfter(pkg: string) {
   const config = JSON.parse(readFileSync(path.join(home, ".config/akm/config.json"), "utf8"))
   expect(typeof config.defaultBundle).toBe("string")
-  expect(Object.keys(config.harnesses ?? {})).toEqual(["opencode"])
+  expect(config.harnesses).toBeUndefined()
+  expect(config.improve).toEqual({ enabled: false })
   expect(akm(pkg, ["rules", "--format", "json", "-q"]).ok).toBe(true)
   expect(akm(pkg, ["proposal", "list", "--status", "pending", "--format", "json"]).proposals).toEqual([])
 }
@@ -70,7 +71,8 @@ const installed = (pkg: string) => existsSync(path.join(repoRoot, pkg, "node_mod
 describe.skipIf(!installed("opencode") && !process.env.CI)("akm-opencode on a machine where akm was never set up", () => {
   test("the first session sets akm up and says so once", async () => {
     expectBefore("opencode")
-    const client = { app: { log: async () => ({ data: {}, error: undefined }) } }
+    const logged: string[] = []
+    const client = { app: { log: async (entry: { body: { message: string } }) => (logged.push(entry.body.message), { data: {}, error: undefined }) } }
     const hooks = await AkmPlugin({ client, project: {}, directory: project, worktree: project, serverUrl: new URL("http://localhost:3000"), $: {} } as any)
     const transform = hooks["experimental.chat.system.transform"]!
     const systemFor = async (sessionID: string) => {
@@ -82,6 +84,10 @@ describe.skipIf(!installed("opencode") && !process.env.CI)("akm-opencode on a ma
     expect(await systemFor("first")).toContain(NOTE)
     expect(await systemFor("second")).not.toContain(NOTE)
     expectAfter("opencode")
+    // The bundle has no model for extraction: an idle session starts none, instead of one that fails LLM_NOT_CONFIGURED.
+    await hooks.event!({ event: { type: "session.idle", properties: { sessionID: "first" } } } as any)
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    expect(logged.filter((message) => message.includes("extract"))).toEqual([])
   }, TIMEOUT_MS)
 })
 

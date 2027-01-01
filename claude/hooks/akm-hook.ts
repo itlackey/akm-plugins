@@ -1606,8 +1606,8 @@ async function sessionStart(): Promise<string> {
   appendLog(SESSION_LOG, "akm_ready", "path", akm.displayPath)
   // First, so the index, the rules and the proposal list below run against a bundle.
   const doctorInfo = akmRun(["doctor", "info", "--format", "json", "-q"])
-  const setupNote = await setUpAkmIfNeeded(doctorInfo, (args) => akmRunAsync(args), HARNESS === "codex" ? "codex" : "claude")
-  if (setupNote) appendLog(SESSION_LOG, "akm_set_up", "harness", HARNESS)
+  const setupNote = await setUpAkmIfNeeded(doctorInfo, (args) => akmRunAsync(args))
+  if (setupNote) appendLog(SESSION_LOG, "akm_set_up", "bundle")
   try {
     const child = spawnDetachedAkm(akm.command, [...akm.argsPrefix, "index"], "ignore")
     child.unref()

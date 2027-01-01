@@ -1006,8 +1006,9 @@ console.log(JSON.stringify({ hits: [] }))`,
       host = undefined
       await settle(100)
       expect(curateCalls).toEqual([])
-      // Only the learning writes: a proposal, the positive feedback, the extraction. No search, show, curate, config, doctor or proposal list.
-      expect(new Set(verbs())).toEqual(new Set(["proposal new", "feedback --positive", "proposal extract"]))
+      // Only the learning writes (a proposal, the positive feedback, the extraction) and the one first-run
+      // `doctor info` that tells whether extraction has a model. No search, show, curate, config or proposal list.
+      expect(new Set(verbs())).toEqual(new Set(["proposal new", "feedback --positive", "doctor info", "proposal extract"]))
       expect(fake.calls().find((a) => a[0] === "feedback")?.slice(-2)).toEqual(["--", "skills/nginx-proxy"])
     })
 

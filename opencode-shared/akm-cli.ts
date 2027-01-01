@@ -127,6 +127,13 @@ export type AkmRunOptions = {
   packageName?: string
 }
 
+/** `runAkm`'s stdout, or "" when akm is unavailable or the call failed. */
+export async function akmStdout(command: ResolvedAkmCommand | CliError, args: string[], options: AkmRunOptions = {}): Promise<string> {
+  if (isCliError(command)) return ""
+  const result = await runAkm(command, args, options)
+  return result.ok ? result.stdout : ""
+}
+
 /** Asynchronous akm invocation. Never rejects: failure is a value. */
 export function runAkm(command: ResolvedAkmCommand, args: string[], options: AkmRunOptions = {}): Promise<AkmRunResult> {
   return new Promise((resolve) => {

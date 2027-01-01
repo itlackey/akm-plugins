@@ -46,6 +46,7 @@ import {
   isCliError,
   readVerbToolOutput,
   resolveAkmCommand,
+  akmStdout,
   runAkm,
 } from "../opencode-shared/akm-cli"
 import {
@@ -209,15 +210,9 @@ export function createCore(options: CoreOptions) {
       { readonly, project: await projectFor(sessionID), budgetChars: bootstrapBudgetChars(curatedTextChars(settings.curateLimit)) },
     )
   })
-  // First run: akm is set up, once per process, before anything reads the bundle (claude/shared/akm-setup.ts).
+  // First run: akm's bundle is created, once per process, before anything reads it (claude/shared/akm-setup.ts).
   // Not in read-only mode, which records nothing.
-  const runForSetup = async (args: string[]) => {
-    const command = resolveCommand()
-    if (isCliError(command)) return ""
-    const result = await runAkm(command, args, { timeoutMs: curateTimeoutMs, cwd: options.directory, packageName: PACKAGE_NAME })
-    return result.ok ? result.stdout : ""
-  }
-  const akmSetup = createAkmSetup(runForSetup, "opencode")
+  const akmSetup = createAkmSetup((args) => akmStdout(resolveCommand(), args, { timeoutMs: curateTimeoutMs, cwd: options.directory, packageName: PACKAGE_NAME }))
   const learning = createLearning({
     log,
     writeEvent,
@@ -576,7 +571,10 @@ export function createCore(options: CoreOptions) {
           break
         case "session.execution.succeeded":
           // A turn finished: the V2 analogue of V1's per-turn `session.idle`.
-          if (learningOn) maybeExtract(sessionID)
+          // No model for extraction (a bundle the plugin created has none): it could only fail with LLM_NOT_CONFIGURED.
+          if (!learningOn) break
+          await akmSetup.ready()
+          if (akmSetup.canExtract()) maybeExtract(sessionID)
           break
         case "session.deleted":
           dropSession(sessionID)
