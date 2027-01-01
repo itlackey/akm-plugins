@@ -24,7 +24,7 @@ import {
   type ProposalCandidate,
 } from "../shared/learning-signals"
 import { isNonTaskPrompt, shouldRecall, stripLeadingEnvelopes } from "../shared/recall-policy"
-import { extractHasModel, setUpAkmIfNeeded } from "../shared/akm-setup"
+import { type DoctorInfo, decodeDoctorInfo, extractHasModel, setUpAkmIfNeeded } from "../shared/akm-setup"
 import { DUPLICATE_WINDOW_MS, loadSessionBootstrap } from "../shared/session-bootstrap"
 import { configureRedaction, redactSecrets } from "../shared/redaction"
 import { loadSettings } from "../shared/settings"
@@ -393,20 +393,12 @@ function capturePromptLearning(rawInput: string, text: string, sid: string): voi
  * the array has at most one entry.
  */
 function resolveStashRoots(): string[] {
-  return akmAvailable() ? bundleRootsFrom(akmRun(["doctor", "info", "--format", "json", "-q"])) : []
+  return akmAvailable() ? bundleRootsFrom(decodeDoctorInfo(akmRun(["doctor", "info", "--format", "json", "-q"]))) : []
 }
 
-function bundleRootsFrom(info: string): string[] {
-  const raw = info.trim()
-  if (raw) {
-    const parsed = safeJsonParse<unknown>(raw)
-    if (parsed && typeof parsed === "object") {
-      const record = parsed as Record<string, unknown>
-      const value = record.bundleDir
-      if (typeof value === "string" && value) return [value]
-    }
-  }
-  return []
+function bundleRootsFrom(info: DoctorInfo): string[] {
+  const value = info?.bundleDir
+  return typeof value === "string" && value ? [value] : []
 }
 
 function logRuntimeError(detail: string) {
@@ -1605,7 +1597,7 @@ async function sessionStart(): Promise<string> {
   }
   appendLog(SESSION_LOG, "akm_ready", "path", akm.displayPath)
   // First, so the index, the rules and the proposal list below run against a bundle.
-  const doctorInfo = akmRun(["doctor", "info", "--format", "json", "-q"])
+  const doctorInfo = decodeDoctorInfo(akmRun(["doctor", "info", "--format", "json", "-q"]))
   const setupNote = await setUpAkmIfNeeded(doctorInfo, (args) => akmRunAsync(args))
   if (setupNote) appendLog(SESSION_LOG, "akm_set_up", "bundle")
   try {
@@ -1755,7 +1747,7 @@ function extractSession(): string {
   const akm = resolveAkmCommandSpec()
   if (!akm) return ""
   // No model for extraction: `akm proposal extract` could only fail with LLM_NOT_CONFIGURED.
-  if (!extractHasModel(akmRun(["doctor", "info", "--format", "json", "-q"]))) {
+  if (!extractHasModel(decodeDoctorInfo(akmRun(["doctor", "info", "--format", "json", "-q"])))) {
     appendLog(SESSION_LOG, "extract_skipped_no_model", sid)
     return ""
   }

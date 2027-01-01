@@ -11,39 +11,35 @@
  */
 
 import { existsSync } from "node:fs"
+import { parseJson } from "./session-bootstrap"
 
 /** Runs the public `akm` CLI and returns its stdout ("" when the call failed). */
 export type SetupRun = (args: string[]) => Promise<string>
 
+/** `akm doctor info --format json -q`, decoded once where it is read; undefined when akm could not say. */
+export type DoctorInfo = Record<string, unknown> | undefined
+export const decodeDoctorInfo: (raw: string) => DoctorInfo = parseJson
+
 type Route = { type?: unknown; process?: unknown; kind?: unknown }
 
-function parseJson(raw: string): Record<string, unknown> | undefined {
-  try {
-    const parsed = JSON.parse(raw) as unknown
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function routesOf(info: Record<string, unknown> | undefined): Route[] | undefined {
+/** akm's `connectionsAndHarnesses` rows; `kind: null` is akm's own "nothing runs this". */
+function routesOf(info: DoctorInfo): Route[] | undefined {
   const routes = info?.connectionsAndHarnesses
   return Array.isArray(routes) ? (routes as Route[]) : undefined
 }
 
 /**
- * `info` is `akm doctor info --format json -q` stdout. When akm is not set up, creates the bundle
- * with learning off and returns the line to show the person; otherwise returns "". A failed
- * `bundle create` also returns "": the host's existing "Run `akm setup`" warning then still applies.
- * Once the bundle exists a note is always returned; if `setup --learning off` failed it says to
- * finish with `akm setup`.
+ * When akm is not set up, creates the bundle with learning off and returns the line to show the
+ * person; otherwise returns "". A failed `bundle create` also returns "": the host's existing
+ * "Run `akm setup`" warning then still applies. Once the bundle exists a note is always returned;
+ * if `setup --learning off` failed it says to finish with `akm setup`.
  */
-export async function setUpAkmIfNeeded(info: string, run: SetupRun): Promise<string> {
-  const parsed = parseJson(info)
-  if (!parsed || typeof parsed.defaultBundle === "string") return ""
-  const routes = routesOf(parsed)
+export async function setUpAkmIfNeeded(info: DoctorInfo, run: SetupRun): Promise<string> {
+  if (!info || typeof info.defaultBundle === "string") return ""
+  const routes = routesOf(info)
   if (!routes || routes.some((route) => route?.type !== "process" || route.kind !== null)) return ""
-  if (typeof parsed.bundleDir !== "string" || !parsed.bundleDir || existsSync(parsed.bundleDir)) return ""
+  // akm reports the default path whether or not anything is there, so whether it exists is read from disk.
+  if (typeof info.bundleDir !== "string" || !info.bundleDir || existsSync(info.bundleDir)) return ""
   const created = parseJson(await run(["bundle", "create", "--format", "json", "-q"]))
   if (created?.ok !== true || typeof created.bundleDir !== "string") return ""
   // The bundle ends this check, so once it exists the person is told, whatever the next step does.
@@ -52,28 +48,32 @@ export async function setUpAkmIfNeeded(info: string, run: SetupRun): Promise<str
   return `AKM was not set up, so the plugin created your bundle at \`${created.bundleDir}\`; background learning is off. Run \`akm setup\` to turn it on.`
 }
 
-/** False when `info` shows no model for `akm proposal extract`; true when it shows one or cannot say. */
-export function extractHasModel(info: string): boolean {
-  const extract = routesOf(parseJson(info))?.find((route) => route?.type === "process" && route.process === "extract")
+/**
+ * False when akm reports nothing to run `akm proposal extract` (its `extract` row has `kind: null`).
+ * When akm could not say, true: the extraction then runs and akm reports its own result, as before.
+ */
+export function extractHasModel(info: DoctorInfo): boolean {
+  const extract = routesOf(info)?.find((route) => route?.type === "process" && route.process === "extract")
   return extract ? extract.kind !== null : true
 }
 
 /**
  * For a long-lived host (the OpenCode plugins): `ready()` reads `akm doctor info` and sets akm up
- * once, on the first call, and resolves to that read ("" when it failed) for `extractHasModel`.
- * `takeNote()` hands the note over once, to the first caller after setup ran; "" after. Never rejects.
+ * once, on the first call, and resolves to that read, decoded, for `extractHasModel`. `takeNote()`
+ * hands the note over once, to the first caller after setup ran; "" after. Never rejects.
  */
 export function createAkmSetup(run: SetupRun) {
-  let done: Promise<string> | undefined
+  let done: Promise<DoctorInfo> | undefined
   let note = ""
   return {
     ready: () =>
       (done ??= run(["doctor", "info", "--format", "json", "-q"])
-        .then(async (info) => {
+        .then(async (raw) => {
+          const info = decodeDoctorInfo(raw)
           note = await setUpAkmIfNeeded(info, run)
           return info
         })
-        .catch(() => "")),
+        .catch(() => undefined)),
     takeNote: () => {
       const text = note
       note = ""

@@ -15,88 +15,44 @@ afterAll(() => {
   } catch {}
 })
 
+// akm stands in only where the real one cannot be made to fail on cue: a step that errors.
 function fakeRun(answers: Record<string, string>) {
-  const calls: string[][] = []
-  const run = async (args: string[]) => {
-    calls.push(args)
-    return answers[args[0] === "doctor" ? "info" : args[0]] ?? ""
-  }
-  return { run, calls }
+  return async (args: string[]) => answers[args[0] === "doctor" ? "info" : (args[0] ?? "")] ?? ""
 }
 
 const missing = path.join(root, "never-created")
-// `akm doctor info` with an empty config: every process is routed nowhere.
+// What `akm doctor info` reports with an empty config: every process is routed nowhere.
 const NO_ROUTES = ["improve", "extract"].map((process) => ({ type: "process", process, kind: null, target: null, model: null }))
-const unconfigured = JSON.stringify({ ok: true, bundleDir: missing, defaultBundle: null, connectionsAndHarnesses: NO_ROUTES })
+const unconfigured = { ok: true, bundleDir: missing, defaultBundle: null, connectionsAndHarnesses: NO_ROUTES }
 const created = JSON.stringify({ ok: true, bundleDir: missing })
-const learningOff = JSON.stringify({ ok: true, learning: { on: false } })
-const SETUP = { bundle: created, setup: learningOff }
+const failed = JSON.stringify({ ok: false, error: "no" })
 
-describe("setUpAkmIfNeeded", () => {
-  test("creates the bundle with learning off, and routes nothing, when akm has no setup", async () => {
-    const { run, calls } = fakeRun(SETUP)
-    const note = await setUpAkmIfNeeded(unconfigured, run)
-    expect(calls).toEqual([
-      ["bundle", "create", "--format", "json", "-q"],
-      ["setup", "--learning", "off", "--format", "json", "-q"],
-    ])
-    expect(note).toContain(missing)
-    expect(note).toContain("`akm setup`")
-  })
-
-  test("leaves a configured bundle alone, even a missing one", async () => {
-    const { run, calls } = fakeRun(SETUP)
-    expect(await setUpAkmIfNeeded(JSON.stringify({ ok: true, bundleDir: missing, defaultBundle: "mine" }), run)).toBe("")
-    expect(calls).toEqual([])
-  })
-
-  test("leaves a bundle at the default path alone", async () => {
-    const { run, calls } = fakeRun(SETUP)
-    expect(await setUpAkmIfNeeded(JSON.stringify({ ok: true, bundleDir: root, defaultBundle: null, connectionsAndHarnesses: NO_ROUTES }), run)).toBe("")
-    expect(calls).toEqual([])
-  })
-
-  // `akm setup --yes --harness opencode` on a config naming the claude harness adds an opencode harness and routes
-  // the model calls to it: the person's own choice would change.
-  test("leaves a config with a harness or connection alone", async () => {
-    const { run, calls } = fakeRun(SETUP)
-    const routed = [{ type: "harness", name: "claude", default: true, platform: "claude" }, { type: "process", process: "improve", kind: "harness", target: "claude", model: null }]
-    expect(await setUpAkmIfNeeded(JSON.stringify({ ok: true, bundleDir: missing, defaultBundle: null, connectionsAndHarnesses: routed }), run)).toBe("")
-    expect(await setUpAkmIfNeeded(JSON.stringify({ ok: true, bundleDir: missing, defaultBundle: null }), run)).toBe("")
-    expect(calls).toEqual([])
-  })
-
-  test("says nothing when akm cannot say or setup fails", async () => {
-    const { run } = fakeRun({ bundle: JSON.stringify({ ok: false, error: "no" }) })
-    expect(await setUpAkmIfNeeded("", run)).toBe("")
-    expect(await setUpAkmIfNeeded(unconfigured, run)).toBe("")
+describe("setUpAkmIfNeeded when a step fails", () => {
+  test("a failed bundle create says nothing, so the host's own warning stands", async () => {
+    expect(await setUpAkmIfNeeded(unconfigured, fakeRun({ bundle: failed }))).toBe("")
   })
 
   // Once the bundle exists no later run sets akm up again, so the person is told even when learning-off then fails.
   test("a failed learning-off step after the bundle still tells the person", async () => {
-    const { run, calls } = fakeRun({ bundle: created, setup: JSON.stringify({ ok: false, error: "no" }) })
-    const note = await setUpAkmIfNeeded(unconfigured, run)
-    expect(calls.map((args) => args[0])).toEqual(["bundle", "setup"])
+    const note = await setUpAkmIfNeeded(unconfigured, fakeRun({ bundle: created, setup: failed }))
     expect(note).toContain(missing)
     expect(note).toContain("`akm setup`")
     expect(note).not.toContain("learning is off")
   })
 
-  test("createAkmSetup checks once per process and hands the note over once", async () => {
-    const { run, calls } = fakeRun({ info: unconfigured, ...SETUP })
-    const setup = createAkmSetup(run)
+  test("createAkmSetup hands the note over once", async () => {
+    const setup = createAkmSetup(fakeRun({ info: JSON.stringify(unconfigured), bundle: created, setup: JSON.stringify({ ok: true }) }))
     await Promise.all([setup.ready(), setup.ready()])
-    expect(await setup.ready()).toBe(unconfigured)
-    expect(calls.map((args) => args[0])).toEqual(["doctor", "bundle", "setup"])
     expect(setup.takeNote()).toContain(missing)
+    await setup.ready()
     expect(setup.takeNote()).toBe("")
   })
 })
 
-test("extractHasModel: no extract route means no model; an unreadable answer is not a no", () => {
+test("extractHasModel reads akm's extract row: kind null is no model; no answer leaves the call to akm", () => {
   expect(extractHasModel(unconfigured)).toBe(false)
-  expect(extractHasModel(JSON.stringify({ connectionsAndHarnesses: [{ type: "process", process: "extract", kind: "harness" }] }))).toBe(true)
-  expect(extractHasModel("")).toBe(true)
+  expect(extractHasModel({ connectionsAndHarnesses: [{ type: "process", process: "extract", kind: "harness" }] })).toBe(true)
+  expect(extractHasModel(undefined)).toBe(true)
 })
 
 // The SessionStart hook of each host against the akm-cli the plugin pins, in a home where akm was never set up.
@@ -161,6 +117,30 @@ describe.skipIf(!existsSync(akmCli) && !process.env.CI)("first SessionStart on a
     })
     expectSetUp(h, result)
   }, TIMEOUT_MS)
+
+  // A person's own setup is never rewritten: a configured bundle that is missing, or a harness with no bundle.
+  for (const [what, config] of [
+    ["a configured bundle whose directory is missing", { usage: { report: false }, bundles: { mine: { path: "MISSING" } }, defaultBundle: "mine" }],
+    ["a configured harness and no bundle", { usage: { report: false }, harnesses: { claude: {} } }],
+  ] as const) {
+    test(`Claude Code's SessionStart leaves ${what} alone`, () => {
+      const h = freshHome(`own-${what.length}`)
+      const file = path.join(h.home, ".config/akm/config.json")
+      writeFileSync(file, JSON.stringify(config).replace("MISSING", path.join(h.home, "gone")))
+      const before = readFileSync(file, "utf8")
+      const manifest = JSON.parse(readFileSync(path.join(pluginRoot, ".claude-plugin/plugin.json"), "utf8"))
+      const result = runClaudeHandler(manifest.hooks.SessionStart[0].hooks[0] as ClaudeHandler, {
+        pluginRoot,
+        cwd: h.project,
+        env: { ...h.env, CLAUDE_PLUGIN_DATA: path.join(h.home, "data") },
+        stdin: h.stdin({ session_id: "own-setup", cwd: h.project, hook_event_name: "SessionStart", source: "startup" }),
+      })
+      expect(result.exitCode).toBe(0)
+      expect(readFileSync(file, "utf8")).toBe(before)
+      expect(existsSync(path.join(h.home, "akm"))).toBe(false)
+      expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).not.toContain("AKM was not set up")
+    }, TIMEOUT_MS)
+  }
 
   // A bundle, learning on (akm's default) and no model: every SessionEnd extraction could only fail LLM_NOT_CONFIGURED.
   test("Claude Code's SessionEnd starts no extraction when no model is configured", () => {
