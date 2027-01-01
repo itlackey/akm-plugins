@@ -947,7 +947,7 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
     const result = await runAkm(command, args, { cwd: directory, timeoutMs: curateTimeoutMs(), packageName: "akm-opencode" })
     return result.ok ? result.stdout : ""
   }
-  const ensureAkmSetUp = mode.readonly ? async () => "" : createAkmSetup(runForSetup, "opencode", (note) => void writePluginLog(logClient, "info", note, { subsystem: "setup" }))
+  const akmSetup = createAkmSetup(runForSetup, "opencode")
   const learning = createLearning({
     log: (level, message, extra) => void writePluginLog(logClient, level, message, extra),
     writeEvent: writeStructuredEvent,
@@ -983,7 +983,12 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
             outcome: { status: "ok" },
           })
           if (type === "session.created") {
-            await ensureAkmSetUp()
+            if (!mode.readonly) await akmSetup.ready()
+            const setupNote = akmSetup.takeNote()
+            if (setupNote) {
+              sessionBundleWarning.set(sid, setupNote)
+              void writePluginLog(logClient, "info", setupNote, { subsystem: "setup" })
+            }
             // Best-effort, fire-and-forget, fully error-trapped internally —
             // must never block or fail session.created (13: "tmp-file cleanup").
             void pruneStaleCuratedFiles()
@@ -1000,7 +1005,7 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
             }
           }
           if (!sessionBundleWarning.has(sid)) {
-            const bundleWarning = (await ensureAkmSetUp()) || (await getAkmBundleWarning(logClient))
+            const bundleWarning = await getAkmBundleWarning(logClient)
             if (bundleWarning) sessionBundleWarning.set(sid, bundleWarning)
           }
         } else if (type === "session.compacted" || type === "session.idle" || type === "session.deleted") {
@@ -1089,7 +1094,7 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
           if (writeCuratedFile(sid, curated)) sessionCuratedInjectedVersion.set(sid, curatedVersion)
         }
         const curatedFile = sessionCuratedFile.get(sid)
-        await ensureAkmSetUp()
+        if (!mode.readonly) await akmSetup.ready()
         const bundleWarning = sessionBundleWarning.get(sid)
         // 60s-cached, so reading it once per transform costs nothing; it was
         // previously awaited three times inside a single expression.

@@ -217,7 +217,7 @@ export function createCore(options: CoreOptions) {
     const result = await runAkm(command, args, { timeoutMs: curateTimeoutMs, cwd: options.directory, packageName: PACKAGE_NAME })
     return result.ok ? result.stdout : ""
   }
-  const ensureAkmSetUp = readonly ? async () => "" : createAkmSetup(runForSetup, "opencode", (note) => log("info", note, { subsystem: "setup" }))
+  const akmSetup = createAkmSetup(runForSetup, "opencode")
   const learning = createLearning({
     log,
     writeEvent,
@@ -442,7 +442,9 @@ export function createCore(options: CoreOptions) {
     try {
       if (disposed) return ""
       const st = sessions.get(sessionID)
-      const setupNote = await ensureAkmSetUp()
+      if (!readonly) await akmSetup.ready()
+      const setupNote = akmSetup.takeNote()
+      if (setupNote) log("info", setupNote, { subsystem: "setup" })
       // A session the plugin first sees here (a resumed one) is loaded now; a compaction's reload
       // finishes before this request goes out.
       // A subagent's child session works inside its parent's context: no sections of its own.
@@ -464,7 +466,7 @@ export function createCore(options: CoreOptions) {
   }
 
   async function onSessionCreated(sessionID: string): Promise<void> {
-    await ensureAkmSetUp()
+    if (!readonly) await akmSetup.ready()
     const st = state(sessionID)
     void bootstrap.ensure(sessionID)
     const cwdContext = gatherCwdContext(options.directory)

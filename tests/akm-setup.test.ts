@@ -25,7 +25,9 @@ function fakeRun(answers: Record<string, string>) {
 }
 
 const missing = path.join(root, "never-created")
-const unconfigured = JSON.stringify({ ok: true, bundleDir: missing, defaultBundle: null })
+// `akm doctor info` with an empty config: every process is routed nowhere.
+const NO_ROUTES = ["improve", "extract"].map((process) => ({ type: "process", process, kind: null, target: null, model: null }))
+const unconfigured = JSON.stringify({ ok: true, bundleDir: missing, defaultBundle: null, connectionsAndHarnesses: NO_ROUTES })
 const setUp = JSON.stringify({ ok: true, bundleDir: missing })
 
 describe("setUpAkmIfNeeded", () => {
@@ -45,7 +47,17 @@ describe("setUpAkmIfNeeded", () => {
 
   test("leaves a bundle at the default path alone", async () => {
     const { run, calls } = fakeRun({ setup: setUp })
-    expect(await setUpAkmIfNeeded(JSON.stringify({ ok: true, bundleDir: root, defaultBundle: null }), run, "claude")).toBe("")
+    expect(await setUpAkmIfNeeded(JSON.stringify({ ok: true, bundleDir: root, defaultBundle: null, connectionsAndHarnesses: NO_ROUTES }), run, "claude")).toBe("")
+    expect(calls).toEqual([])
+  })
+
+  // `akm setup --yes --harness opencode` on a config naming the claude harness adds an opencode harness and routes
+  // the model calls to it: the person's own choice would change.
+  test("leaves a config with a harness or connection alone", async () => {
+    const { run, calls } = fakeRun({ setup: setUp })
+    const routed = [{ type: "harness", name: "claude", default: true, platform: "claude" }, { type: "process", process: "improve", kind: "harness", target: "claude", model: null }]
+    expect(await setUpAkmIfNeeded(JSON.stringify({ ok: true, bundleDir: missing, defaultBundle: null, connectionsAndHarnesses: routed }), run, "opencode")).toBe("")
+    expect(await setUpAkmIfNeeded(JSON.stringify({ ok: true, bundleDir: missing, defaultBundle: null }), run, "opencode")).toBe("")
     expect(calls).toEqual([])
   })
 
@@ -57,13 +69,12 @@ describe("setUpAkmIfNeeded", () => {
 
   test("createAkmSetup checks once per process and hands the note over once", async () => {
     const { run, calls } = fakeRun({ info: unconfigured, setup: setUp })
-    const notes: string[] = []
-    const ensure = createAkmSetup(run, "opencode", (note) => notes.push(note))
-    const [first, second] = await Promise.all([ensure(), ensure()])
-    expect(await ensure()).toBe(first)
-    expect(second).toBe(first)
+    const setup = createAkmSetup(run, "opencode")
+    await Promise.all([setup.ready(), setup.ready()])
+    await setup.ready()
     expect(calls.map((args) => args[0])).toEqual(["doctor", "setup"])
-    expect(notes).toEqual([first])
+    expect(setup.takeNote()).toContain(missing)
+    expect(setup.takeNote()).toBe("")
   })
 })
 
