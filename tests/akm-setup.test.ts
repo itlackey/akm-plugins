@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { createAkmSetup, extractHasModel, isSetupConflict, setUpAkmIfNeeded } from "../claude/shared/akm-setup"
+import { createAkmSetup, extractHasModel, setUpAkmIfNeeded } from "../claude/shared/akm-setup"
 import { codexEffectiveCommand, codexShells, hostEnv, runClaudeHandler, substituteCodexPlaceholders, type ClaudeHandler, type CodexHandler } from "./host-runtime"
 
 // A plugin installed on a machine where akm was never set up: no bundle configured and none at the
@@ -15,16 +15,12 @@ afterAll(() => {
   } catch {}
 })
 
-// akm stands in only where the real one cannot be made to fail on cue: a step that errors.
-type Answer = string | { exitCode: number; stdout?: string; stderr?: string }
-function fakeRun(answers: Record<string, Answer>) {
-  return async (args: string[]) => {
-    const answer = answers[args[0] === "doctor" ? "info" : (args[0] ?? "")] ?? ""
-    return typeof answer === "string" ? { exitCode: 0, stdout: answer, stderr: "" } : { stdout: "", stderr: "", ...answer }
-  }
+// akm stands in only where the real one cannot be made to fail on cue: a step that errors, which gives "".
+function fakeRun(answers: Record<string, string>) {
+  return async (args: string[]) => answers[args[0] === "doctor" ? "info" : (args[0] ?? "")] ?? ""
 }
 const noConfig = path.join(root, "no-config.json")
-function fakeSetup(answers: Record<string, Answer>) {
+function fakeSetup(answers: Record<string, string>) {
   return fakeRun({ config: noConfig, ...answers })
 }
 
@@ -33,37 +29,17 @@ const missing = path.join(root, "never-created")
 const NO_ROUTES = ["improve", "extract"].map((process) => ({ type: "process", process, kind: null, target: null, model: null }))
 const unconfigured = { ok: true, bundleDir: missing, defaultBundle: null, connectionsAndHarnesses: NO_ROUTES }
 const setupOk = JSON.stringify({ ok: true, bundleDir: missing })
-const failed = { exitCode: 1, stderr: JSON.stringify({ ok: false, error: "no", code: "SOMETHING_ELSE" }) }
-// What the losing `akm setup` prints when another setup saved first (captured from akm).
-const conflict = {
-  exitCode: 78,
-  stderr: JSON.stringify({
-    ok: false,
-    error: "Setup config conflict at harnesses: another process changed the same field after setup started. Rerun setup against the latest config.",
-    code: "INVALID_CONFIG_FILE",
-  }),
-}
 const routedTo = (model: string | null) =>
   JSON.stringify({ ok: true, connectionsAndHarnesses: [{ type: "process", process: "improve", kind: "harness", target: "opencode", model }] })
 
 describe("setUpAkmIfNeeded when a step fails or akm names no model", () => {
-  test("a failed setup says nothing, so the host's own warning stands", async () => {
-    expect((await setUpAkmIfNeeded(unconfigured, fakeSetup({ setup: failed }), "opencode")).note).toBe("")
-  })
-
-  // Two hosts' first sessions at once: the setup that lost is not a failure, and the plugin carries
-  // on with akm's answer after the other setup instead of the one from before it.
-  test("a setup that lost to another setup gives no note and akm's answer after the other one", async () => {
-    const after = { ok: true, bundleDir: root }
-    const result = await setUpAkmIfNeeded(unconfigured, fakeSetup({ setup: conflict, info: JSON.stringify(after) }), "claude")
-    expect(result).toEqual({ note: "", info: after })
-  })
-
-  test("only akm's config conflict counts as another setup having run", () => {
-    expect(isSetupConflict(conflict)).toBe(true)
-    expect(isSetupConflict({ ...conflict, exitCode: 1 })).toBe(false)
-    expect(isSetupConflict({ exitCode: 78, stdout: "", stderr: JSON.stringify({ ok: false, error: "Invalid config", code: "INVALID_CONFIG_FILE" }) })).toBe(false)
-    expect(isSetupConflict({ exitCode: 78, stdout: "", stderr: failed.stderr })).toBe(false)
+  // Whatever stopped this setup, the plugin says nothing and carries on with what akm reports afterwards:
+  // still not set up (the host's own warning stands), or set up by another host's first session at the same moment.
+  test("a setup that did not succeed gives no note and akm's answer afterwards", async () => {
+    for (const after of [unconfigured, { ok: true, bundleDir: root }]) {
+      const result = await setUpAkmIfNeeded(unconfigured, fakeSetup({ setup: "", info: JSON.stringify(after) }), "claude")
+      expect(result).toEqual({ note: "", info: after })
+    }
   })
 
   test("no config file but a bundle at the default path is left alone", async () => {
@@ -165,8 +141,7 @@ describe.skipIf(!existsSync(akmCli) && !process.env.CI)("first SessionStart on a
     const info = JSON.parse(h.akm(["doctor", "info", "--format", "json", "-q"]))
     const run = async (args: string[]) => {
       if (args[0] === "setup") h.akm(["setup", "--yes", "--no-probe", "--harness", "codex", "--learning", "on", "--format", "json", "-q"])
-      const result = Bun.spawnSync([process.execPath, akmCli, ...args], { cwd: h.project, env: h.env, stdout: "pipe", stderr: "pipe" })
-      return { exitCode: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() }
+      return h.akm(args)
     }
     const { note } = await setUpAkmIfNeeded(info, run, "claude")
     expect(note).toContain("background learning runs on codex's gpt-6-luna")
