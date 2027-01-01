@@ -12,7 +12,7 @@ import {
   formatCliError as formatSharedCliError,
   readVerbToolOutput,
   resolveAkmCommand as resolveSharedAkmCommand,
-  akmResult,
+  akmStdout,
   runAkm,
 } from "../opencode-shared/akm-cli"
 import {
@@ -942,7 +942,7 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
   )
   // First run: akm is set up, once per process, before anything reads the bundle (claude/shared/akm-setup.ts).
   // Only these full-mode hooks call it: read-only mode, which records nothing, returns hooks of its own.
-  const akmSetup = createAkmSetup((args) => akmResult(resolveAkmCommand(), args, { cwd: directory, timeoutMs: curateTimeoutMs(), packageName: "akm-opencode" }), "opencode")
+  const akmSetup = createAkmSetup((args) => akmStdout(resolveAkmCommand(), args, { cwd: directory, timeoutMs: curateTimeoutMs(), packageName: "akm-opencode" }), "opencode")
   const learning = createLearning({
     log: (level, message, extra) => void writePluginLog(logClient, level, message, extra),
     writeEvent: writeStructuredEvent,

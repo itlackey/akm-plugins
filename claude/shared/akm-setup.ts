@@ -14,20 +14,8 @@
 import { existsSync } from "node:fs"
 import { parseJson } from "./session-bootstrap"
 
-/** One run of the public `akm` CLI. `exitCode` is null when it could not start or was stopped. */
-export type SetupResult = { exitCode: number | null; stdout: string; stderr: string }
-export type SetupRun = (args: string[]) => Promise<SetupResult>
-
-/**
- * True for the setup that lost to another setup at the same moment: akm exits 78 with
- * INVALID_CONFIG_FILE, "Setup config conflict …", when the config changed under it. The other
- * setup ran, so this is not a failure.
- */
-export function isSetupConflict(result: SetupResult): boolean {
-  if (result.exitCode !== 78) return false
-  const error = parseJson(result.stderr.trim() ? result.stderr : result.stdout)
-  return error?.code === "INVALID_CONFIG_FILE" && typeof error.error === "string" && error.error.startsWith("Setup config conflict")
-}
+/** Runs the public `akm` CLI and returns its stdout. A call that failed returns no result: "" or akm's error, never `ok: true`. */
+export type SetupRun = (args: string[]) => Promise<string>
 
 /** `akm doctor info --format json -q`, decoded once where it is read; undefined when akm could not say. */
 export type DoctorInfo = Record<string, unknown> | undefined
@@ -52,9 +40,10 @@ function learningRoute(info: DoctorInfo): { target: string; model: string | null
 
 /**
  * When akm is not set up, sets it up and returns the line to show the person with akm's answer
- * afterwards; otherwise returns no note and `info` unchanged. A failed setup returns no note: the
- * host's existing "Run `akm setup`" warning then still applies. A setup that lost a race
- * (`isSetupConflict`) returns no note and akm's answer after the other setup.
+ * afterwards; otherwise returns no note and `info` unchanged. A setup that did not succeed returns
+ * no note, and akm's answer afterwards says which case it is: still not set up, so the host's
+ * existing "Run `akm setup`" warning applies, or set up by another host's first session at the
+ * same moment.
  */
 export async function setUpAkmIfNeeded(
   info: DoctorInfo,
@@ -65,22 +54,20 @@ export async function setUpAkmIfNeeded(
   // akm reports the default path whether or not anything is there, so whether it exists is read from disk.
   if (typeof info?.bundleDir !== "string" || !info.bundleDir || existsSync(info.bundleDir)) return unchanged
   // The config file akm actually reads (`AKM_CONFIG_FILE` included), as akm reports it.
-  const configPath = (await run(["config", "path"])).stdout.trim()
+  const configPath = (await run(["config", "path"])).trim()
   if (!configPath || existsSync(configPath)) return unchanged
-  const setup = await run(["setup", "--yes", "--no-probe", "--harness", harness, "--learning", "on", "--format", "json", "-q"])
-  const readInfo = async () => decodeDoctorInfo((await run(["doctor", "info", "--format", "json", "-q"])).stdout)
-  if (isSetupConflict(setup)) return { note: "", info: await readInfo() }
-  const done = parseJson(setup.stdout)
-  if (done?.ok !== true || typeof done.bundleDir !== "string") return unchanged
-  const bundle = `AKM was not set up, so the plugin set it up: your bundle is at \`${done.bundleDir}\``
+  const done = parseJson(await run(["setup", "--yes", "--no-probe", "--harness", harness, "--learning", "on", "--format", "json", "-q"]))
+  const readInfo = async () => decodeDoctorInfo(await run(["doctor", "info", "--format", "json", "-q"]))
   const after = await readInfo()
+  if (done?.ok !== true || typeof done.bundleDir !== "string") return { note: "", info: after }
+  const bundle = `AKM was not set up, so the plugin set it up: your bundle is at \`${done.bundleDir}\``
   // The note names what akm routed, which is another host's choice when that host's setup saved first.
   const route = learningRoute(after)
   if (route?.model) {
     return { note: `${bundle} and background learning runs on ${route.target}'s ${route.model}. Run \`akm setup --learning off\` to turn it off.`, info: after }
   }
   // No model named: learning would run on the harness's default model, so it is turned off.
-  const off = parseJson((await run(["setup", "--learning", "off", "--format", "json", "-q"])).stdout)
+  const off = parseJson(await run(["setup", "--learning", "off", "--format", "json", "-q"]))
   if (off?.ok !== true) return { note: `${bundle}. Run \`akm setup\` to finish setting it up.`, info: after }
   const target = route?.target ?? harness
   const how = target === "opencode" ? "set `small_model` in OpenCode's config, then run `akm setup --learning on`" : "run `akm setup` to choose a model"
@@ -107,8 +94,8 @@ export function createAkmSetup(run: SetupRun, harness: "claude" | "codex" | "ope
   return {
     ready: () =>
       (done ??= run(["doctor", "info", "--format", "json", "-q"])
-        .then(async (result) => {
-          const setup = await setUpAkmIfNeeded(decodeDoctorInfo(result.stdout), run, harness)
+        .then(async (raw) => {
+          const setup = await setUpAkmIfNeeded(decodeDoctorInfo(raw), run, harness)
           note = setup.note
           return setup.info
         })

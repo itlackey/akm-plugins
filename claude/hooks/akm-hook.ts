@@ -24,7 +24,7 @@ import {
   type ProposalCandidate,
 } from "../shared/learning-signals"
 import { isNonTaskPrompt, shouldRecall, stripLeadingEnvelopes } from "../shared/recall-policy"
-import { type DoctorInfo, type SetupResult, decodeDoctorInfo, extractHasModel, isSetupConflict, setUpAkmIfNeeded } from "../shared/akm-setup"
+import { type DoctorInfo, decodeDoctorInfo, extractHasModel, setUpAkmIfNeeded } from "../shared/akm-setup"
 import { DUPLICATE_WINDOW_MS, loadSessionBootstrap } from "../shared/session-bootstrap"
 import { configureRedaction, redactSecrets } from "../shared/redaction"
 import { loadSettings } from "../shared/settings"
@@ -536,13 +536,8 @@ function akmRun(args: string[], input?: string, options?: { timeoutMs?: number }
  * everywhere.
  */
 async function akmRunAsync(args: string[], input?: string): Promise<string> {
-  return (await akmResultAsync(args, input)).stdout
-}
-
-/** akmRunAsync with the exit code and stderr; `quiet(result)` true logs no failure for it. */
-async function akmResultAsync(args: string[], input?: string, quiet?: (result: SetupResult) => boolean): Promise<SetupResult> {
   const akm = resolveAkmCommandSpec()
-  if (!akm) return { exitCode: null, stdout: "", stderr: "" }
+  if (!akm) return ""
   const fullArgs = [...akm.argsPrefix, ...args]
   try {
     const plan = runPlan(akm.command, fullArgs, CURATE_TIMEOUT * 1000)
@@ -556,7 +551,7 @@ async function akmResultAsync(args: string[], input?: string, quiet?: (result: S
     })
     const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
     const exitCode = await proc.exited
-    if (exitCode !== 0 && !quiet?.({ exitCode, stdout, stderr })) {
+    if (exitCode !== 0) {
       logSubprocessFailure("akm_failed", {
         command: akm.command,
         args: fullArgs.join(" "),
@@ -564,7 +559,7 @@ async function akmResultAsync(args: string[], input?: string, quiet?: (result: S
         stderr: sanitize(stderr),
       })
     }
-    return { exitCode, stdout, stderr }
+    return stdout
   } catch (error) {
     logSubprocessFailure("akm_failed", {
       command: akm.command,
@@ -572,7 +567,7 @@ async function akmResultAsync(args: string[], input?: string, quiet?: (result: S
       error: error instanceof Error ? error.message : String(error),
       stderr: "",
     })
-    return { exitCode: null, stdout: "", stderr: "" }
+    return ""
   }
 }
 
@@ -1603,7 +1598,7 @@ async function sessionStart(): Promise<string> {
   appendLog(SESSION_LOG, "akm_ready", "path", akm.displayPath)
   // First, so the index, the rules and the proposal list below run against a bundle.
   const doctorInfo = decodeDoctorInfo(akmRun(["doctor", "info", "--format", "json", "-q"]))
-  const { note: setupNote } = await setUpAkmIfNeeded(doctorInfo, (args) => akmResultAsync(args, undefined, isSetupConflict), HARNESS === "codex" ? "codex" : "claude")
+  const { note: setupNote } = await setUpAkmIfNeeded(doctorInfo, (args) => akmRunAsync(args), HARNESS === "codex" ? "codex" : "claude")
   if (setupNote) appendLog(SESSION_LOG, "akm_set_up", "bundle")
   try {
     const child = spawnDetachedAkm(akm.command, [...akm.argsPrefix, "index"], "ignore")

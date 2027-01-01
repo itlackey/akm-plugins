@@ -46,7 +46,7 @@ import {
   isCliError,
   readVerbToolOutput,
   resolveAkmCommand,
-  akmResult,
+  akmStdout,
   runAkm,
 } from "../opencode-shared/akm-cli"
 import {
@@ -212,7 +212,7 @@ export function createCore(options: CoreOptions) {
   })
   // First run: akm is set up, once per process, before anything reads the bundle (claude/shared/akm-setup.ts).
   // Not in read-only mode, which records nothing.
-  const akmSetup = createAkmSetup((args) => akmResult(resolveCommand(), args, { timeoutMs: curateTimeoutMs, cwd: options.directory, packageName: PACKAGE_NAME }), "opencode")
+  const akmSetup = createAkmSetup((args) => akmStdout(resolveCommand(), args, { timeoutMs: curateTimeoutMs, cwd: options.directory, packageName: PACKAGE_NAME }), "opencode")
   const learning = createLearning({
     log,
     writeEvent,
