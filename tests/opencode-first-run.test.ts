@@ -10,7 +10,8 @@ import { startPlugin } from "../opencode-v2/testing"
 const repoRoot = path.resolve(import.meta.dir, "..")
 const root = mkdtempSync(path.join(tmpdir(), "akm-opencode-first-run-"))
 const TIMEOUT_MS = 60_000
-const NOTE = "AKM was not set up, so the plugin created your bundle at"
+const NOTE = "so the plugin set it up: your bundle is at"
+const LEARNING_OFF = "background learning is off because opencode has no fast model set"
 const VARS = ["CI", "HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "AKM_CONFIG_DIR", "AKM_BUNDLE_DIR", "AKM_OPENCODE_CLI"]
 const saved: Record<string, string | undefined> = {}
 let home = ""
@@ -59,8 +60,9 @@ function expectBefore(pkg: string) {
 function expectAfter(pkg: string) {
   const config = JSON.parse(readFileSync(path.join(home, ".config/akm/config.json"), "utf8"))
   expect(typeof config.defaultBundle).toBe("string")
-  expect(config.harnesses).toBeUndefined()
-  expect(config.improve).toEqual({ enabled: false })
+  // OpenCode here has no `small_model`, so akm names no model for learning and the plugin turns it off.
+  expect(Object.keys(config.harnesses ?? {})).toEqual(["opencode"])
+  expect(akm(pkg, ["doctor", "info", "--format", "json", "-q"]).learning.on).toBe(false)
   expect(akm(pkg, ["rules", "--format", "json", "-q"]).ok).toBe(true)
   expect(akm(pkg, ["proposal", "list", "--status", "pending", "--format", "json"]).proposals).toEqual([])
 }
@@ -82,15 +84,17 @@ describe.skipIf(!installed("opencode") && !process.env.CI)("akm-opencode on a ma
     const created = (sessionID: string) => hooks.event!({ event: { type: "session.created", properties: { sessionID } } } as any)
     await created("first")
     // Once across the requests of one session, and not again in the next session.
-    expect(await systemFor("first")).toContain(NOTE)
+    const first = await systemFor("first")
+    expect(first).toContain(NOTE)
+    expect(first).toContain(LEARNING_OFF)
     expect(await systemFor("first")).not.toContain(NOTE)
     await created("second")
     expect(await systemFor("second")).not.toContain(NOTE)
     expectAfter("opencode")
-    // The bundle has no model for extraction: an idle session starts none, instead of one that fails LLM_NOT_CONFIGURED.
+    // Learning is off: an idle session's extraction no longer fails LLM_NOT_CONFIGURED; akm answers that it is off.
     await hooks.event!({ event: { type: "session.idle", properties: { sessionID: "first" } } } as any)
     await new Promise((resolve) => setTimeout(resolve, 3000))
-    expect(logged.filter((message) => message.includes("extract"))).toEqual([])
+    expect(logged.filter((message) => message.includes("extract") && !message.includes("completed"))).toEqual([])
   }, TIMEOUT_MS)
 })
 
