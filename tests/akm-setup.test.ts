@@ -23,7 +23,7 @@ function fakeRun(answers: Record<string, string>) {
 const missing = path.join(root, "never-created")
 // What `akm doctor info` reports with an empty config: every process is routed nowhere.
 const NO_ROUTES = ["improve", "extract"].map((process) => ({ type: "process", process, kind: null, target: null, model: null }))
-const unconfigured = { ok: true, bundleDir: missing, defaultBundle: null, connectionsAndHarnesses: NO_ROUTES }
+const unconfigured = { ok: true, configDir: path.join(root, "no-config"), bundleDir: missing, defaultBundle: null, connectionsAndHarnesses: NO_ROUTES }
 const created = JSON.stringify({ ok: true, bundleDir: missing })
 const failed = JSON.stringify({ ok: false, error: "no" })
 
@@ -38,6 +38,11 @@ describe("setUpAkmIfNeeded when a step fails", () => {
     expect(note).toContain(missing)
     expect(note).toContain("`akm setup`")
     expect(note).not.toContain("learning is off")
+  })
+
+  // akm uses a bundle at the default path without any config file: that is a set-up home too.
+  test("no config file but a bundle at the default path is left alone", async () => {
+    expect(await setUpAkmIfNeeded({ ...unconfigured, bundleDir: root }, fakeRun({ bundle: created, setup: JSON.stringify({ ok: true }) }))).toBe("")
   })
 
   test("createAkmSetup hands the note over once", async () => {
@@ -65,8 +70,6 @@ function freshHome(name: string) {
   const project = path.join(home, "project")
   mkdirSync(path.join(home, ".config/akm"), { recursive: true })
   mkdirSync(project)
-  // No usage report from a test run and no learning worker: this config names no bundle, so akm is still not set up.
-  writeFileSync(path.join(home, ".config/akm/config.json"), JSON.stringify({ usage: { report: false }, improve: { enabled: false } }))
   const env = hostEnv(
     {
       HOME: home,
@@ -74,6 +77,8 @@ function freshHome(name: string) {
       XDG_DATA_HOME: path.join(home, ".local/share"),
       XDG_STATE_HOME: path.join(home, ".local/state"),
       XDG_CACHE_HOME: path.join(home, ".cache"),
+      // No usage report from a test run (akm never sends under CI); writing one into config.json would mean akm is set up.
+      CI: "1",
     },
     (variable) => /^(AKM_|XDG_|CLAUDE|CODEX_|PLUGIN_)/.test(variable),
   )
@@ -92,7 +97,6 @@ function expectSetUp(h: ReturnType<typeof freshHome>, result: { exitCode: number
   expect(typeof config.defaultBundle).toBe("string")
   expect(config.harnesses).toBeUndefined()
   expect(config.improve).toEqual({ enabled: false })
-  expect(config.usage).toEqual({ report: false })
   // Nothing routed: akm makes no model call until the person runs `akm setup`.
   const info = JSON.parse(h.akm(["doctor", "info", "--format", "json", "-q"]))
   expect(info.connectionsAndHarnesses.every((route: { type: string; kind: unknown }) => route.type === "process" && route.kind === null)).toBe(true)
@@ -122,6 +126,7 @@ describe.skipIf(!existsSync(akmCli) && !process.env.CI)("first SessionStart on a
   for (const [what, config] of [
     ["a configured bundle whose directory is missing", { usage: { report: false }, bundles: { mine: { path: "MISSING" } }, defaultBundle: "mine" }],
     ["a configured harness and no bundle", { usage: { report: false }, harnesses: { claude: {} } }],
+    ["bundles configured and no default", { bundles: { mine: { path: "MISSING" } } }],
   ] as const) {
     test(`Claude Code's SessionStart leaves ${what} alone`, () => {
       const h = freshHome(`own-${what.length}`)
@@ -145,7 +150,6 @@ describe.skipIf(!existsSync(akmCli) && !process.env.CI)("first SessionStart on a
   // A bundle, learning on (akm's default) and no model: every SessionEnd extraction could only fail LLM_NOT_CONFIGURED.
   test("Claude Code's SessionEnd starts no extraction when no model is configured", () => {
     const h = freshHome("claude-end-home")
-    writeFileSync(path.join(h.home, ".config/akm/config.json"), JSON.stringify({ usage: { report: false } }))
     expect(JSON.parse(h.akm(["bundle", "create", "--format", "json", "-q"])).ok).toBe(true)
     const transcript = path.join(h.home, "transcript.jsonl")
     writeFileSync(transcript, "{}\n")

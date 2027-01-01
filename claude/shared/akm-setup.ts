@@ -3,14 +3,16 @@
  * bundle configured and none at the default path, every hook call that reads the bundle fails
  * with STASH_DIR_NOT_FOUND. `akm bundle create` makes the default bundle and `akm setup
  * --learning off` turns background learning off; nothing is routed to a harness or connection, so
- * akm makes no model call until the person runs `akm setup`. It runs only when akm has no setup at
- * all: no bundle configured and nothing routed anywhere. Anything else is the person's own setup
+ * akm makes no model call until the person runs `akm setup`. It runs only when akm has never been
+ * set up: no config file (akm writes none until something is configured) and no bundle at the
+ * default path (akm uses one there without a config). Anything else is the person's own setup
  * and is left alone.
  *
  * Zero third-party imports: the Claude hook runs as a bare Bun script.
  */
 
 import { existsSync } from "node:fs"
+import path from "node:path"
 import { parseJson } from "./session-bootstrap"
 
 /** Runs the public `akm` CLI and returns its stdout ("" when the call failed). */
@@ -35,9 +37,8 @@ function routesOf(info: DoctorInfo): Route[] | undefined {
  * if `setup --learning off` failed it says to finish with `akm setup`.
  */
 export async function setUpAkmIfNeeded(info: DoctorInfo, run: SetupRun): Promise<string> {
-  if (!info || typeof info.defaultBundle === "string") return ""
-  const routes = routesOf(info)
-  if (!routes || routes.some((route) => route?.type !== "process" || route.kind !== null)) return ""
+  // akm's config file is `config.json` in the `configDir` it reports (src/core/paths.ts getConfigPath).
+  if (typeof info?.configDir !== "string" || !info.configDir || existsSync(path.join(info.configDir, "config.json"))) return ""
   // akm reports the default path whether or not anything is there, so whether it exists is read from disk.
   if (typeof info.bundleDir !== "string" || !info.bundleDir || existsSync(info.bundleDir)) return ""
   const created = parseJson(await run(["bundle", "create", "--format", "json", "-q"]))

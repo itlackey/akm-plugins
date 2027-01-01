@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { AkmPlugin } from "../opencode/index"
@@ -11,7 +11,7 @@ const repoRoot = path.resolve(import.meta.dir, "..")
 const root = mkdtempSync(path.join(tmpdir(), "akm-opencode-first-run-"))
 const TIMEOUT_MS = 60_000
 const NOTE = "AKM was not set up, so the plugin created your bundle at"
-const VARS = ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "AKM_CONFIG_DIR", "AKM_BUNDLE_DIR", "AKM_OPENCODE_CLI"]
+const VARS = ["CI", "HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "AKM_CONFIG_DIR", "AKM_BUNDLE_DIR", "AKM_OPENCODE_CLI"]
 const saved: Record<string, string | undefined> = {}
 let home = ""
 let project = ""
@@ -26,11 +26,10 @@ beforeEach(() => {
   home = mkdtempSync(path.join(root, "home-"))
   project = path.join(home, "project")
   mkdirSync(project)
-  mkdirSync(path.join(home, ".config/akm"), { recursive: true })
-  // No usage report and no learning worker; this config names no bundle and no harness, so akm is not set up.
-  writeFileSync(path.join(home, ".config/akm/config.json"), JSON.stringify({ usage: { report: false }, improve: { enabled: false } }))
   for (const name of VARS) saved[name] = process.env[name]
   for (const name of ["AKM_CONFIG_DIR", "AKM_BUNDLE_DIR", "AKM_OPENCODE_CLI"]) delete process.env[name]
+  // No usage report from a test run (akm never sends under CI); writing one into config.json would mean akm is set up.
+  process.env.CI = "1"
   process.env.HOME = home
   process.env.USERPROFILE = home
   process.env.XDG_CONFIG_HOME = path.join(home, ".config")
@@ -76,12 +75,16 @@ describe.skipIf(!installed("opencode") && !process.env.CI)("akm-opencode on a ma
     const hooks = await AkmPlugin({ client, project: {}, directory: project, worktree: project, serverUrl: new URL("http://localhost:3000"), $: {} } as any)
     const transform = hooks["experimental.chat.system.transform"]!
     const systemFor = async (sessionID: string) => {
-      await hooks.event!({ event: { type: "session.created", properties: { sessionID } } } as any)
       const output = { system: ["You are an agent."] }
       await transform({ sessionID } as any, output as any)
       return output.system.join("\n")
     }
+    const created = (sessionID: string) => hooks.event!({ event: { type: "session.created", properties: { sessionID } } } as any)
+    await created("first")
+    // Once across the requests of one session, and not again in the next session.
     expect(await systemFor("first")).toContain(NOTE)
+    expect(await systemFor("first")).not.toContain(NOTE)
+    await created("second")
     expect(await systemFor("second")).not.toContain(NOTE)
     expectAfter("opencode")
     // The bundle has no model for extraction: an idle session starts none, instead of one that fails LLM_NOT_CONFIGURED.

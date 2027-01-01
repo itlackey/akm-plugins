@@ -970,7 +970,6 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
         const sid = extractSessionIdFromEvent(event) ?? extractSessionIdFromEvent((event as { properties?: unknown }).properties)
         if (type === "session.created" || type === "session.updated") {
           if (!sid) return
-          let setupNote = ""
           writeStructuredEvent({
             event: "session_started",
             sessionId: sid,
@@ -980,8 +979,6 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
           })
           if (type === "session.created") {
             await akmSetup.ready()
-            setupNote = akmSetup.takeNote()
-            if (setupNote) void writePluginLog(logClient, "info", setupNote, { subsystem: "setup" })
             // Best-effort, fire-and-forget, fully error-trapped internally —
             // must never block or fail session.created (13: "tmp-file cleanup").
             void pruneStaleCuratedFiles()
@@ -998,7 +995,7 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
             }
           }
           if (!sessionBundleWarning.has(sid)) {
-            const bundleWarning = [setupNote, await getAkmBundleWarning(logClient)].filter(Boolean).join("\n")
+            const bundleWarning = await getAkmBundleWarning(logClient)
             if (bundleWarning) sessionBundleWarning.set(sid, bundleWarning)
           }
         } else if (type === "session.compacted" || type === "session.idle" || type === "session.deleted") {
@@ -1089,7 +1086,10 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
         }
         const curatedFile = sessionCuratedFile.get(sid)
         await akmSetup.ready()
-        const bundleWarning = sessionBundleWarning.get(sid)
+        // The first-run note goes to the first request only; the bundle warning rides every one.
+        const setupNote = akmSetup.takeNote()
+        if (setupNote) void writePluginLog(logClient, "info", setupNote, { subsystem: "setup" })
+        const bundleWarning = [setupNote, sessionBundleWarning.get(sid)].filter(Boolean).join("\n")
         // 60s-cached, so reading it once per transform costs nothing; it was
         // previously awaited three times inside a single expression.
         const pendingBlock = await pendingProposals.contextBlock(sid)
