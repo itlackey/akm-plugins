@@ -19,22 +19,26 @@ afterAll(() => {
 function fakeRun(answers: Record<string, string>) {
   return async (args: string[]) => answers[args[0] === "doctor" ? "info" : (args[0] ?? "")] ?? ""
 }
+const noConfig = path.join(root, "no-config.json")
+function fakeSetup(answers: Record<string, string>) {
+  return fakeRun({ config: noConfig, ...answers })
+}
 
 const missing = path.join(root, "never-created")
 // What `akm doctor info` reports with an empty config: every process is routed nowhere.
 const NO_ROUTES = ["improve", "extract"].map((process) => ({ type: "process", process, kind: null, target: null, model: null }))
-const unconfigured = { ok: true, configDir: path.join(root, "no-config"), bundleDir: missing, defaultBundle: null, connectionsAndHarnesses: NO_ROUTES }
+const unconfigured = { ok: true, bundleDir: missing, defaultBundle: null, connectionsAndHarnesses: NO_ROUTES }
 const created = JSON.stringify({ ok: true, bundleDir: missing })
 const failed = JSON.stringify({ ok: false, error: "no" })
 
 describe("setUpAkmIfNeeded when a step fails", () => {
   test("a failed bundle create says nothing, so the host's own warning stands", async () => {
-    expect(await setUpAkmIfNeeded(unconfigured, fakeRun({ bundle: failed }))).toBe("")
+    expect(await setUpAkmIfNeeded(unconfigured, fakeSetup({ bundle: failed }))).toBe("")
   })
 
   // Once the bundle exists no later run sets akm up again, so the person is told even when learning-off then fails.
   test("a failed learning-off step after the bundle still tells the person", async () => {
-    const note = await setUpAkmIfNeeded(unconfigured, fakeRun({ bundle: created, setup: failed }))
+    const note = await setUpAkmIfNeeded(unconfigured, fakeSetup({ bundle: created, setup: failed }))
     expect(note).toContain(missing)
     expect(note).toContain("`akm setup`")
     expect(note).not.toContain("learning is off")
@@ -42,11 +46,11 @@ describe("setUpAkmIfNeeded when a step fails", () => {
 
   // akm uses a bundle at the default path without any config file: that is a set-up home too.
   test("no config file but a bundle at the default path is left alone", async () => {
-    expect(await setUpAkmIfNeeded({ ...unconfigured, bundleDir: root }, fakeRun({ bundle: created, setup: JSON.stringify({ ok: true }) }))).toBe("")
+    expect(await setUpAkmIfNeeded({ ...unconfigured, bundleDir: root }, fakeSetup({ bundle: created, setup: JSON.stringify({ ok: true }) }))).toBe("")
   })
 
   test("createAkmSetup hands the note over once", async () => {
-    const setup = createAkmSetup(fakeRun({ info: JSON.stringify(unconfigured), bundle: created, setup: JSON.stringify({ ok: true }) }))
+    const setup = createAkmSetup(fakeSetup({ info: JSON.stringify(unconfigured), bundle: created, setup: JSON.stringify({ ok: true }) }))
     await Promise.all([setup.ready(), setup.ready()])
     expect(setup.takeNote()).toContain(missing)
     await setup.ready()
@@ -146,6 +150,26 @@ describe.skipIf(!existsSync(akmCli) && !process.env.CI)("first SessionStart on a
       expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).not.toContain("AKM was not set up")
     }, TIMEOUT_MS)
   }
+
+  // A config file named by AKM_CONFIG_FILE is the person's setup, wherever it lives.
+  test("Claude Code's SessionStart leaves a config named by AKM_CONFIG_FILE alone", () => {
+    const h = freshHome("own-config-file")
+    const file = path.join(h.home, "elsewhere/own.json")
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify({ bundles: { mine: { path: path.join(h.home, "mine") } }, defaultBundle: "mine" }))
+    const before = readFileSync(file, "utf8")
+    const manifest = JSON.parse(readFileSync(path.join(pluginRoot, ".claude-plugin/plugin.json"), "utf8"))
+    const result = runClaudeHandler(manifest.hooks.SessionStart[0].hooks[0] as ClaudeHandler, {
+      pluginRoot,
+      cwd: h.project,
+      env: { ...h.env, AKM_CONFIG_FILE: file, CLAUDE_PLUGIN_DATA: path.join(h.home, "data") },
+      stdin: h.stdin({ session_id: "own-config-file", cwd: h.project, hook_event_name: "SessionStart", source: "startup" }),
+    })
+    expect(result.exitCode).toBe(0)
+    expect(readFileSync(file, "utf8")).toBe(before)
+    expect(existsSync(path.join(h.home, "akm"))).toBe(false)
+    expect(existsSync(path.join(h.home, ".config/akm/config.json"))).toBe(false)
+  }, TIMEOUT_MS)
 
   // A bundle, learning on (akm's default) and no model: every SessionEnd extraction could only fail LLM_NOT_CONFIGURED.
   test("Claude Code's SessionEnd starts no extraction when no model is configured", () => {

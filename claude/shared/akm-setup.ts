@@ -12,7 +12,6 @@
  */
 
 import { existsSync } from "node:fs"
-import path from "node:path"
 import { parseJson } from "./session-bootstrap"
 
 /** Runs the public `akm` CLI and returns its stdout ("" when the call failed). */
@@ -37,10 +36,11 @@ function routesOf(info: DoctorInfo): Route[] | undefined {
  * if `setup --learning off` failed it says to finish with `akm setup`.
  */
 export async function setUpAkmIfNeeded(info: DoctorInfo, run: SetupRun): Promise<string> {
-  // akm's config file is `config.json` in the `configDir` it reports (src/core/paths.ts getConfigPath).
-  if (typeof info?.configDir !== "string" || !info.configDir || existsSync(path.join(info.configDir, "config.json"))) return ""
   // akm reports the default path whether or not anything is there, so whether it exists is read from disk.
-  if (typeof info.bundleDir !== "string" || !info.bundleDir || existsSync(info.bundleDir)) return ""
+  if (typeof info?.bundleDir !== "string" || !info.bundleDir || existsSync(info.bundleDir)) return ""
+  // The config file akm actually reads (`AKM_CONFIG_FILE` included), as akm reports it.
+  const configPath = (await run(["config", "path"])).trim()
+  if (!configPath || existsSync(configPath)) return ""
   const created = parseJson(await run(["bundle", "create", "--format", "json", "-q"]))
   if (created?.ok !== true || typeof created.bundleDir !== "string") return ""
   // The bundle ends this check, so once it exists the person is told, whatever the next step does.
