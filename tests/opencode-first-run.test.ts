@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { AkmPlugin } from "../opencode/index"
@@ -12,7 +12,7 @@ const root = mkdtempSync(path.join(tmpdir(), "akm-opencode-first-run-"))
 const TIMEOUT_MS = 60_000
 const NOTE = "so the plugin set it up: your bundle is at"
 const LEARNING_OFF = "background learning is off because opencode has no fast model set"
-const VARS = ["CI", "HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "AKM_CONFIG_DIR", "AKM_BUNDLE_DIR", "AKM_OPENCODE_CLI"]
+const VARS = ["CI", "PATH", "HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "AKM_CONFIG_DIR", "AKM_BUNDLE_DIR", "AKM_OPENCODE_CLI"]
 const saved: Record<string, string | undefined> = {}
 let home = ""
 let project = ""
@@ -95,6 +95,31 @@ describe.skipIf(!installed("opencode") && !process.env.CI)("akm-opencode on a ma
     await hooks.event!({ event: { type: "session.idle", properties: { sessionID: "first" } } } as any)
     await new Promise((resolve) => setTimeout(resolve, 3000))
     expect(logged.filter((message) => message.includes("extract") && !message.includes("completed"))).toEqual([])
+  }, TIMEOUT_MS)
+
+  // akm asks OpenCode for its models with `opencode debug config`. There is no OpenCode in CI, so a
+  // stand-in prints what OpenCode prints for a config that sets both.
+  test("with small_model set, the first session turns learning on with it and names it once", async () => {
+    const bin = path.join(home, "bin")
+    mkdirSync(bin)
+    writeFileSync(path.join(bin, "opencode"), `#!/bin/sh\necho '{"small_model":"test/fast","model":"test/main"}'\n`)
+    chmodSync(path.join(bin, "opencode"), 0o755)
+    process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`
+    const client = { app: { log: async () => ({ data: {}, error: undefined }) } }
+    const hooks = await AkmPlugin({ client, project: {}, directory: project, worktree: project, serverUrl: new URL("http://localhost:3000"), $: {} } as any)
+    const transform = hooks["experimental.chat.system.transform"]!
+    const systemFor = async () => {
+      const output = { system: ["You are an agent."] }
+      await transform({ sessionID: "first" } as any, output as any)
+      return output.system.join("\n")
+    }
+    await hooks.event!({ event: { type: "session.created", properties: { sessionID: "first" } } } as any)
+    expect(await systemFor()).toContain("background learning runs on opencode's test/fast. Run `akm setup --learning off` to turn it off.")
+    expect(await systemFor()).not.toContain(NOTE)
+    const info = akm("opencode", ["doctor", "info", "--format", "json", "-q"])
+    expect(info.learning.on).toBe(true)
+    const model = (name: string) => info.connectionsAndHarnesses.find((route: { process?: string }) => route.process === name)?.model
+    expect([model("improve"), model("extract"), model("agents")]).toEqual(["test/fast", "test/fast", "test/main"])
   }, TIMEOUT_MS)
 })
 
