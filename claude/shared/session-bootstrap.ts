@@ -43,7 +43,8 @@ export type BootstrapRun = (args: string[]) => Promise<string>
 type Rule = { ref: string; content: string }
 type Hit = { ref: string; description: string }
 
-function parseJson(raw: string): Record<string, unknown> | undefined {
+/** One JSON object from akm output; undefined when it is not one. */
+export function parseJson(raw: string): Record<string, unknown> | undefined {
   try {
     const parsed = JSON.parse(raw) as unknown
     return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined

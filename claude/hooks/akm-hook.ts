@@ -24,6 +24,7 @@ import {
   type ProposalCandidate,
 } from "../shared/learning-signals"
 import { isNonTaskPrompt, shouldRecall, stripLeadingEnvelopes } from "../shared/recall-policy"
+import { type DoctorInfo, decodeDoctorInfo, extractHasModel, setUpAkmIfNeeded } from "../shared/akm-setup"
 import { DUPLICATE_WINDOW_MS, loadSessionBootstrap } from "../shared/session-bootstrap"
 import { configureRedaction, redactSecrets } from "../shared/redaction"
 import { loadSettings } from "../shared/settings"
@@ -392,18 +393,12 @@ function capturePromptLearning(rawInput: string, text: string, sid: string): voi
  * the array has at most one entry.
  */
 function resolveStashRoots(): string[] {
-  if (akmAvailable()) {
-    const raw = akmRun(["doctor", "info", "--format", "json", "-q"]).trim()
-    if (raw) {
-      const parsed = safeJsonParse<unknown>(raw)
-      if (parsed && typeof parsed === "object") {
-        const record = parsed as Record<string, unknown>
-        const value = record.bundleDir
-        if (typeof value === "string" && value) return [value]
-      }
-    }
-  }
-  return []
+  return akmAvailable() ? bundleRootsFrom(decodeDoctorInfo(akmRun(["doctor", "info", "--format", "json", "-q"]))) : []
+}
+
+function bundleRootsFrom(info: DoctorInfo): string[] {
+  const value = info?.bundleDir
+  return typeof value === "string" && value ? [value] : []
 }
 
 function logRuntimeError(detail: string) {
@@ -1601,6 +1596,10 @@ async function sessionStart(): Promise<string> {
     )
   }
   appendLog(SESSION_LOG, "akm_ready", "path", akm.displayPath)
+  // First, so the index, the rules and the proposal list below run against a bundle.
+  const doctorInfo = decodeDoctorInfo(akmRun(["doctor", "info", "--format", "json", "-q"]))
+  const setupNote = await setUpAkmIfNeeded(doctorInfo, (args) => akmRunAsync(args))
+  if (setupNote) appendLog(SESSION_LOG, "akm_set_up", "bundle")
   try {
     const child = spawnDetachedAkm(akm.command, [...akm.argsPrefix, "index"], "ignore")
     child.unref()
@@ -1611,8 +1610,9 @@ async function sessionStart(): Promise<string> {
   // Resolve the bundle roots exactly once for this SessionStart: the
   // missing-bundle warning and the ref validation below both need them, and
   // resolveStashRoots() may spawn `akm doctor info`.
-  const bundleRoots = resolveStashRoots()
+  const bundleRoots = bundleRootsFrom(doctorInfo)
   const sessionWarnings = gatherSessionStartWarnings(bundleRoots)
+  if (setupNote) sessionWarnings.unshift(setupNote)
   const extractWarning = lastExtractFailureWarning()
   if (extractWarning) sessionWarnings.push(extractWarning)
   sessionWarnings.push(...settingsNotes)
@@ -1746,6 +1746,11 @@ function extractSession(): string {
   }
   const akm = resolveAkmCommandSpec()
   if (!akm) return ""
+  // No model for extraction: `akm proposal extract` could only fail with LLM_NOT_CONFIGURED.
+  if (!extractHasModel(decodeDoctorInfo(akmRun(["doctor", "info", "--format", "json", "-q"])))) {
+    appendLog(SESSION_LOG, "extract_skipped_no_model", sid)
+    return ""
+  }
 
   // Header line first: it rotates the log, timestamps the attempt, and gives
   // the child's untimestamped output something to be attributed to.

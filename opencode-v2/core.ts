@@ -24,6 +24,7 @@ import { shouldRecall } from "../claude/shared/recall-policy"
 import { extractRefsFromAkmOutput } from "../claude/shared/ref-extraction"
 import { configureRedaction, redactObject } from "../claude/shared/redaction"
 import { loadSettings, type PluginSettings } from "../claude/shared/settings"
+import { createAkmSetup, extractHasModel } from "../claude/shared/akm-setup"
 import { loadSessionBootstrap } from "../claude/shared/session-bootstrap"
 import { createBundleDirResolver } from "../opencode-shared/bundle"
 import { createSessionBootstrap } from "../opencode-shared/session-bootstrap"
@@ -45,6 +46,7 @@ import {
   isCliError,
   readVerbToolOutput,
   resolveAkmCommand,
+  akmStdout,
   runAkm,
 } from "../opencode-shared/akm-cli"
 import {
@@ -208,6 +210,9 @@ export function createCore(options: CoreOptions) {
       { readonly, project: await projectFor(sessionID), budgetChars: bootstrapBudgetChars(curatedTextChars(settings.curateLimit)) },
     )
   })
+  // First run: akm's bundle is created, once per process, before anything reads it (claude/shared/akm-setup.ts).
+  // Not in read-only mode, which records nothing.
+  const akmSetup = createAkmSetup((args) => akmStdout(resolveCommand(), args, { timeoutMs: curateTimeoutMs, cwd: options.directory, packageName: PACKAGE_NAME }))
   const learning = createLearning({
     log,
     writeEvent,
@@ -432,6 +437,9 @@ export function createCore(options: CoreOptions) {
     try {
       if (disposed) return ""
       const st = sessions.get(sessionID)
+      if (!readonly) await akmSetup.ready()
+      const setupNote = akmSetup.takeNote()
+      if (setupNote) log("info", setupNote, { subsystem: "setup" })
       // A session the plugin first sees here (a resumed one) is loaded now; a compaction's reload
       // finishes before this request goes out.
       // A subagent's child session works inside its parent's context: no sections of its own.
@@ -441,6 +449,7 @@ export function createCore(options: CoreOptions) {
         childSessions.has(sessionID) ? "" : await bootstrap.text(sessionID),
         st?.curated ? `${RECALLED_CONTENT_PROVENANCE}${st.curated}${AKM_CURATED_TAIL}` : "",
         readonly ? AKM_READONLY_HINTS_PREFIX : AKM_HINTS_PREFIX,
+        setupNote,
         // The pending-proposal nag: only when something awaits review (cached for a minute).
         readonly ? "" : await pendingProposals.contextBlock(sessionID),
       ]
@@ -452,6 +461,7 @@ export function createCore(options: CoreOptions) {
   }
 
   async function onSessionCreated(sessionID: string): Promise<void> {
+    if (!readonly) await akmSetup.ready()
     const st = state(sessionID)
     void bootstrap.ensure(sessionID)
     const cwdContext = gatherCwdContext(options.directory)
@@ -561,7 +571,8 @@ export function createCore(options: CoreOptions) {
           break
         case "session.execution.succeeded":
           // A turn finished: the V2 analogue of V1's per-turn `session.idle`.
-          if (learningOn) maybeExtract(sessionID)
+          // No model for extraction (a bundle the plugin created has none): it could only fail with LLM_NOT_CONFIGURED.
+          if (learningOn && extractHasModel(await akmSetup.ready())) maybeExtract(sessionID)
           break
         case "session.deleted":
           dropSession(sessionID)

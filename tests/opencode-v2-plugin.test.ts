@@ -1006,8 +1006,9 @@ console.log(JSON.stringify({ hits: [] }))`,
       host = undefined
       await settle(100)
       expect(curateCalls).toEqual([])
-      // Only the learning writes: a proposal, the positive feedback, the extraction. No search, show, curate, config, doctor or proposal list.
-      expect(new Set(verbs())).toEqual(new Set(["proposal new", "feedback --positive", "proposal extract"]))
+      // Only the learning writes (a proposal, the positive feedback, the extraction) and the one first-run
+      // `doctor info` that tells whether extraction has a model. No search, show, curate, config or proposal list.
+      expect(new Set(verbs())).toEqual(new Set(["proposal new", "feedback --positive", "doctor info", "proposal extract"]))
       expect(fake.calls().find((a) => a[0] === "feedback")?.slice(-2)).toEqual(["--", "skills/nginx-proxy"])
     })
 
@@ -1020,8 +1021,8 @@ console.log(JSON.stringify({ hits: [] }))`,
       await settle(100)
       expect(curateCalls.length).toBeGreaterThan(0)
       expect(text).toContain("# AKM is available in this session")
-      // Only the bootstrap's reads (rules, most-used assets) and the pending-proposal note's list.
-      for (const verb of new Set(verbs())) expect(["search", "rules --format", "doctor metrics", "proposal list"]).toContain(verb.trim())
+      // Only the first-run check, the bootstrap's reads (rules, most-used assets) and the pending-proposal note's list.
+      for (const verb of new Set(verbs())) expect(["search", "doctor info", "rules --format", "doctor metrics", "proposal list"]).toContain(verb.trim())
       expect(verbs().some((v) => /^(proposal (new|extract)|feedback|remember)/.test(v))).toBe(false)
       expect(existsSync(stateDir())).toBe(false)
     })

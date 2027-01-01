@@ -12,6 +12,7 @@ import {
   formatCliError as formatSharedCliError,
   readVerbToolOutput,
   resolveAkmCommand as resolveSharedAkmCommand,
+  akmStdout,
   runAkm,
 } from "../opencode-shared/akm-cli"
 import {
@@ -34,6 +35,7 @@ import {
 import { createBundleDirResolver } from "../opencode-shared/bundle"
 import { createSessionBootstrap } from "../opencode-shared/session-bootstrap"
 import { loadSettings, type PluginSettings } from "../claude/shared/settings"
+import { createAkmSetup, extractHasModel } from "../claude/shared/akm-setup"
 import { loadSessionBootstrap } from "../claude/shared/session-bootstrap"
 import { type EventWriter, buildEventScope, opencodeEventLog, writeOpencodeEvent } from "../opencode-shared/events"
 import {
@@ -938,6 +940,9 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
       { readonly: mode.readonly, budgetChars: bootstrapBudgetChars(mode.readonly ? curatedTextChars(SETTINGS.curateLimit) : AKM_CURATED_POINTER_CHARS) },
     ),
   )
+  // First run: akm's bundle is created, once per process, before anything reads it (claude/shared/akm-setup.ts).
+  // Only these full-mode hooks call it: read-only mode, which records nothing, returns hooks of its own.
+  const akmSetup = createAkmSetup((args) => akmStdout(resolveAkmCommand(), args, { cwd: directory, timeoutMs: curateTimeoutMs(), packageName: "akm-opencode" }))
   const learning = createLearning({
     log: (level, message, extra) => void writePluginLog(logClient, level, message, extra),
     writeEvent: writeStructuredEvent,
@@ -973,6 +978,7 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
             outcome: { status: "ok" },
           })
           if (type === "session.created") {
+            await akmSetup.ready()
             // Best-effort, fire-and-forget, fully error-trapped internally —
             // must never block or fail session.created (13: "tmp-file cleanup").
             void pruneStaleCuratedFiles()
@@ -1019,7 +1025,8 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
 
           // Event-driven extraction: only on session.idle (per-turn quiescence),
           // min-interval-gated so it doesn't flood. Not on compacted/deleted.
-          if (type === "session.idle") {
+          // No model for extraction (a bundle the plugin created has none): it could only fail with LLM_NOT_CONFIGURED.
+          if (type === "session.idle" && extractHasModel(await akmSetup.ready())) {
             maybeExtractSessionOnIdle(logClient, sid, directory)
           }
           if (type === "session.compacted") {
@@ -1078,7 +1085,11 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
           if (writeCuratedFile(sid, curated)) sessionCuratedInjectedVersion.set(sid, curatedVersion)
         }
         const curatedFile = sessionCuratedFile.get(sid)
-        const bundleWarning = sessionBundleWarning.get(sid)
+        await akmSetup.ready()
+        // The first-run note goes to the first request only; the bundle warning rides every one.
+        const setupNote = akmSetup.takeNote()
+        if (setupNote) void writePluginLog(logClient, "info", setupNote, { subsystem: "setup" })
+        const bundleWarning = [setupNote, sessionBundleWarning.get(sid)].filter(Boolean).join("\n")
         // 60s-cached, so reading it once per transform costs nothing; it was
         // previously awaited three times inside a single expression.
         const pendingBlock = await pendingProposals.contextBlock(sid)
