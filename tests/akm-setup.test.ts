@@ -47,7 +47,6 @@ const routedTo = (model: string | null) =>
   JSON.stringify({ ok: true, connectionsAndHarnesses: [{ type: "process", process: "improve", kind: "harness", target: "opencode", model }] })
 
 describe("setUpAkmIfNeeded when a step fails or akm names no model", () => {
-  // Also what a setup that lost a race to another host's setup returns: akm refuses to save, the other one ran.
   test("a failed setup says nothing, so the host's own warning stands", async () => {
     expect((await setUpAkmIfNeeded(unconfigured, fakeSetup({ setup: failed }), "opencode")).note).toBe("")
   })
