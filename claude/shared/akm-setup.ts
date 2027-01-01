@@ -33,8 +33,10 @@ function routesOf(info: Record<string, unknown> | undefined): Route[] | undefine
 
 /**
  * `info` is `akm doctor info --format json -q` stdout. When akm is not set up, creates the bundle
- * with learning off and returns the line to show the person; otherwise returns "". A failed setup
- * also returns "": the host's existing "Run `akm setup`" warning then still applies.
+ * with learning off and returns the line to show the person; otherwise returns "". A failed
+ * `bundle create` also returns "": the host's existing "Run `akm setup`" warning then still applies.
+ * Once the bundle exists a note is always returned; if `setup --learning off` failed it says to
+ * finish with `akm setup`.
  */
 export async function setUpAkmIfNeeded(info: string, run: SetupRun): Promise<string> {
   const parsed = parseJson(info)
