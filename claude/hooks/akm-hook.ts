@@ -24,7 +24,7 @@ import {
   type ProposalCandidate,
 } from "../shared/learning-signals"
 import { isNonTaskPrompt, shouldRecall, stripLeadingEnvelopes } from "../shared/recall-policy"
-import { setUpAkmIfNeeded } from "../shared/akm-setup"
+import { extractHasModel, setUpAkmIfNeeded } from "../shared/akm-setup"
 import { DUPLICATE_WINDOW_MS, loadSessionBootstrap } from "../shared/session-bootstrap"
 import { configureRedaction, redactSecrets } from "../shared/redaction"
 import { loadSettings } from "../shared/settings"
@@ -1754,6 +1754,11 @@ function extractSession(): string {
   }
   const akm = resolveAkmCommandSpec()
   if (!akm) return ""
+  // No model for extraction: `akm proposal extract` could only fail with LLM_NOT_CONFIGURED.
+  if (!extractHasModel(akmRun(["doctor", "info", "--format", "json", "-q"]))) {
+    appendLog(SESSION_LOG, "extract_skipped_no_model", sid)
+    return ""
+  }
 
   // Header line first: it rotates the log, timestamps the attempt, and gives
   // the child's untimestamped output something to be attributed to.

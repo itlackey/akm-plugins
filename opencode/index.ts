@@ -35,7 +35,7 @@ import {
 import { createBundleDirResolver } from "../opencode-shared/bundle"
 import { createSessionBootstrap } from "../opencode-shared/session-bootstrap"
 import { loadSettings, type PluginSettings } from "../claude/shared/settings"
-import { createAkmSetup } from "../claude/shared/akm-setup"
+import { createAkmSetup, extractHasModel } from "../claude/shared/akm-setup"
 import { loadSessionBootstrap } from "../claude/shared/session-bootstrap"
 import { type EventWriter, buildEventScope, opencodeEventLog, writeOpencodeEvent } from "../opencode-shared/events"
 import {
@@ -1029,8 +1029,7 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
           // Event-driven extraction: only on session.idle (per-turn quiescence),
           // min-interval-gated so it doesn't flood. Not on compacted/deleted.
           // No model for extraction (a bundle the plugin created has none): it could only fail with LLM_NOT_CONFIGURED.
-          if (type === "session.idle") await akmSetup.ready()
-          if (type === "session.idle" && akmSetup.canExtract()) {
+          if (type === "session.idle" && extractHasModel(await akmSetup.ready())) {
             maybeExtractSessionOnIdle(logClient, sid, directory)
           }
           if (type === "session.compacted") {

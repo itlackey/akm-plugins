@@ -72,13 +72,22 @@ describe("setUpAkmIfNeeded", () => {
     expect(await setUpAkmIfNeeded(unconfigured, run)).toBe("")
   })
 
+  // Once the bundle exists no later run sets akm up again, so the person is told even when learning-off then fails.
+  test("a failed learning-off step after the bundle still tells the person", async () => {
+    const { run, calls } = fakeRun({ bundle: created, setup: JSON.stringify({ ok: false, error: "no" }) })
+    const note = await setUpAkmIfNeeded(unconfigured, run)
+    expect(calls.map((args) => args[0])).toEqual(["bundle", "setup"])
+    expect(note).toContain(missing)
+    expect(note).toContain("`akm setup`")
+    expect(note).not.toContain("learning is off")
+  })
+
   test("createAkmSetup checks once per process and hands the note over once", async () => {
     const { run, calls } = fakeRun({ info: unconfigured, ...SETUP })
     const setup = createAkmSetup(run)
     await Promise.all([setup.ready(), setup.ready()])
-    await setup.ready()
+    expect(await setup.ready()).toBe(unconfigured)
     expect(calls.map((args) => args[0])).toEqual(["doctor", "bundle", "setup"])
-    expect(setup.canExtract()).toBe(false)
     expect(setup.takeNote()).toContain(missing)
     expect(setup.takeNote()).toBe("")
   })
@@ -151,6 +160,28 @@ describe.skipIf(!existsSync(akmCli) && !process.env.CI)("first SessionStart on a
       stdin: h.stdin({ session_id: "first-run-claude", cwd: h.project, hook_event_name: "SessionStart", source: "startup" }),
     })
     expectSetUp(h, result)
+  }, TIMEOUT_MS)
+
+  // A bundle, learning on (akm's default) and no model: every SessionEnd extraction could only fail LLM_NOT_CONFIGURED.
+  test("Claude Code's SessionEnd starts no extraction when no model is configured", () => {
+    const h = freshHome("claude-end-home")
+    writeFileSync(path.join(h.home, ".config/akm/config.json"), JSON.stringify({ usage: { report: false } }))
+    expect(JSON.parse(h.akm(["bundle", "create", "--format", "json", "-q"])).ok).toBe(true)
+    const transcript = path.join(h.home, "transcript.jsonl")
+    writeFileSync(transcript, "{}\n")
+    const manifest = JSON.parse(readFileSync(path.join(pluginRoot, ".claude-plugin/plugin.json"), "utf8"))
+    const handler = (manifest.hooks.SessionEnd[0].hooks as ClaudeHandler[]).find((hook) => hook.args?.includes("extract-session"))!
+    const data = path.join(h.home, "data")
+    const result = runClaudeHandler(handler, {
+      pluginRoot,
+      cwd: h.project,
+      env: { ...h.env, CLAUDE_PLUGIN_DATA: data },
+      stdin: h.stdin({ session_id: "end-no-model", transcript_path: transcript, cwd: h.project, hook_event_name: "SessionEnd", reason: "other" }),
+    })
+    expect(result.exitCode).toBe(0)
+    const log = readFileSync(path.join(h.home, ".local/state/akm-claude/session.log"), "utf8")
+    expect(log).toContain("extract_skipped_no_model")
+    expect(log).not.toContain("extract_spawned")
   }, TIMEOUT_MS)
 
   test("Codex's SessionStart hook creates the bundle with learning off", () => {

@@ -24,7 +24,7 @@ import { shouldRecall } from "../claude/shared/recall-policy"
 import { extractRefsFromAkmOutput } from "../claude/shared/ref-extraction"
 import { configureRedaction, redactObject } from "../claude/shared/redaction"
 import { loadSettings, type PluginSettings } from "../claude/shared/settings"
-import { createAkmSetup } from "../claude/shared/akm-setup"
+import { createAkmSetup, extractHasModel } from "../claude/shared/akm-setup"
 import { loadSessionBootstrap } from "../claude/shared/session-bootstrap"
 import { createBundleDirResolver } from "../opencode-shared/bundle"
 import { createSessionBootstrap } from "../opencode-shared/session-bootstrap"
@@ -572,9 +572,7 @@ export function createCore(options: CoreOptions) {
         case "session.execution.succeeded":
           // A turn finished: the V2 analogue of V1's per-turn `session.idle`.
           // No model for extraction (a bundle the plugin created has none): it could only fail with LLM_NOT_CONFIGURED.
-          if (!learningOn) break
-          await akmSetup.ready()
-          if (akmSetup.canExtract()) maybeExtract(sessionID)
+          if (learningOn && extractHasModel(await akmSetup.ready())) maybeExtract(sessionID)
           break
         case "session.deleted":
           dropSession(sessionID)

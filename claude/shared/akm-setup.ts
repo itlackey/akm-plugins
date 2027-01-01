@@ -44,8 +44,9 @@ export async function setUpAkmIfNeeded(info: string, run: SetupRun): Promise<str
   if (typeof parsed.bundleDir !== "string" || !parsed.bundleDir || existsSync(parsed.bundleDir)) return ""
   const created = parseJson(await run(["bundle", "create", "--format", "json", "-q"]))
   if (created?.ok !== true || typeof created.bundleDir !== "string") return ""
+  // The bundle ends this check, so once it exists the person is told, whatever the next step does.
   const learning = parseJson(await run(["setup", "--learning", "off", "--format", "json", "-q"]))
-  if (learning?.ok !== true) return ""
+  if (learning?.ok !== true) return `AKM was not set up, so the plugin created your bundle at \`${created.bundleDir}\`. Run \`akm setup\` to finish setting it up.`
   return `AKM was not set up, so the plugin created your bundle at \`${created.bundleDir}\`; background learning is off. Run \`akm setup\` to turn it on.`
 }
 
@@ -57,26 +58,24 @@ export function extractHasModel(info: string): boolean {
 
 /**
  * For a long-lived host (the OpenCode plugins): `ready()` reads `akm doctor info` and sets akm up
- * once, on the first call. `takeNote()` hands the note over once, to the first caller after setup
- * ran; "" after. `canExtract()` answers from the same read, after `ready()`. Never rejects.
+ * once, on the first call, and resolves to that read ("" when it failed) for `extractHasModel`.
+ * `takeNote()` hands the note over once, to the first caller after setup ran; "" after. Never rejects.
  */
 export function createAkmSetup(run: SetupRun) {
-  let done: Promise<void> | undefined
+  let done: Promise<string> | undefined
   let note = ""
-  let extract = true
   return {
     ready: () =>
       (done ??= run(["doctor", "info", "--format", "json", "-q"])
         .then(async (info) => {
           note = await setUpAkmIfNeeded(info, run)
-          extract = extractHasModel(info)
+          return info
         })
-        .catch(() => {})),
+        .catch(() => "")),
     takeNote: () => {
       const text = note
       note = ""
       return text
     },
-    canExtract: () => extract,
   }
 }
