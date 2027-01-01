@@ -24,6 +24,7 @@ import { shouldRecall } from "../claude/shared/recall-policy"
 import { extractRefsFromAkmOutput } from "../claude/shared/ref-extraction"
 import { configureRedaction, redactObject } from "../claude/shared/redaction"
 import { loadSettings, type PluginSettings } from "../claude/shared/settings"
+import { createAkmSetup } from "../claude/shared/akm-setup"
 import { loadSessionBootstrap } from "../claude/shared/session-bootstrap"
 import { createBundleDirResolver } from "../opencode-shared/bundle"
 import { createSessionBootstrap } from "../opencode-shared/session-bootstrap"
@@ -208,6 +209,15 @@ export function createCore(options: CoreOptions) {
       { readonly, project: await projectFor(sessionID), budgetChars: bootstrapBudgetChars(curatedTextChars(settings.curateLimit)) },
     )
   })
+  // First run: akm is set up, once per process, before anything reads the bundle (claude/shared/akm-setup.ts).
+  // Not in read-only mode, which records nothing.
+  const runForSetup = async (args: string[]) => {
+    const command = resolveCommand()
+    if (isCliError(command)) return ""
+    const result = await runAkm(command, args, { timeoutMs: curateTimeoutMs, cwd: options.directory, packageName: PACKAGE_NAME })
+    return result.ok ? result.stdout : ""
+  }
+  const ensureAkmSetUp = readonly ? async () => "" : createAkmSetup(runForSetup, "opencode", (note) => log("info", note, { subsystem: "setup" }))
   const learning = createLearning({
     log,
     writeEvent,
@@ -432,6 +442,7 @@ export function createCore(options: CoreOptions) {
     try {
       if (disposed) return ""
       const st = sessions.get(sessionID)
+      const setupNote = await ensureAkmSetUp()
       // A session the plugin first sees here (a resumed one) is loaded now; a compaction's reload
       // finishes before this request goes out.
       // A subagent's child session works inside its parent's context: no sections of its own.
@@ -441,6 +452,7 @@ export function createCore(options: CoreOptions) {
         childSessions.has(sessionID) ? "" : await bootstrap.text(sessionID),
         st?.curated ? `${RECALLED_CONTENT_PROVENANCE}${st.curated}${AKM_CURATED_TAIL}` : "",
         readonly ? AKM_READONLY_HINTS_PREFIX : AKM_HINTS_PREFIX,
+        setupNote,
         // The pending-proposal nag: only when something awaits review (cached for a minute).
         readonly ? "" : await pendingProposals.contextBlock(sessionID),
       ]
@@ -452,6 +464,7 @@ export function createCore(options: CoreOptions) {
   }
 
   async function onSessionCreated(sessionID: string): Promise<void> {
+    await ensureAkmSetUp()
     const st = state(sessionID)
     void bootstrap.ensure(sessionID)
     const cwdContext = gatherCwdContext(options.directory)

@@ -1020,8 +1020,8 @@ console.log(JSON.stringify({ hits: [] }))`,
       await settle(100)
       expect(curateCalls.length).toBeGreaterThan(0)
       expect(text).toContain("# AKM is available in this session")
-      // Only the bootstrap's reads (rules, most-used assets) and the pending-proposal note's list.
-      for (const verb of new Set(verbs())) expect(["search", "rules --format", "doctor metrics", "proposal list"]).toContain(verb.trim())
+      // Only the first-run check, the bootstrap's reads (rules, most-used assets) and the pending-proposal note's list.
+      for (const verb of new Set(verbs())) expect(["search", "doctor info", "rules --format", "doctor metrics", "proposal list"]).toContain(verb.trim())
       expect(verbs().some((v) => /^(proposal (new|extract)|feedback|remember)/.test(v))).toBe(false)
       expect(existsSync(stateDir())).toBe(false)
     })
