@@ -870,19 +870,24 @@ describe("akm-opencode-v2 plugin", () => {
       await settle(300)
       await host.runPrompt("ses_m", PROMPT)
       const text = await request("ses_m")
-      expect(text).toContain("## rules/m0")
+      // Every rule whole: rule text is outside the 4000-character budget the other blocks share.
+      for (let n = 0; n < 8; n++) expect(text).toContain(`## rules/m${n}\n- ${"z".repeat(400)}`)
       expect(text).toContain("knowledge/k4")
       expect(text).toContain("An asset that simply didn't fit your task is not negative feedback") // the curated tip, whole
       expect(text).toContain("AKM is available in this session") // the guidance
       expect(text).not.toContain("[truncated for context]")
     })
 
-    it("a child session gets no sections of its own", async () => {
+    // OpenCode starts a subagent's session with a fresh context and runs the context hook for it.
+    it("a subagent's child session gets the project's rules whole, and no list of its own", async () => {
       withBootstrap()
       host = await startPlugin(project)
       await host.emit({ type: "session.created", data: { sessionID: "ses_kid", parentID: "ses_b" }, location: { directory: project } })
       await settle(100)
-      expect(await request("ses_kid")).not.toContain("# AKM rules")
+      const text = await request("ses_kid")
+      expect(text).toContain("## rules/acme\n- Acme: never force push")
+      expect(text).toContain("## rules/shared\n- Prefer small commits")
+      expect(text).not.toContain("# AKM assets used most here")
       expect(listings()).toBe(0)
     })
 

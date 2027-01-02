@@ -25,7 +25,7 @@ import {
 } from "../shared/learning-signals"
 import { isNonTaskPrompt, shouldRecall, stripLeadingEnvelopes } from "../shared/recall-policy"
 import { type DoctorInfo, decodeDoctorInfo, extractHasModel, setUpAkmIfNeeded } from "../shared/akm-setup"
-import { DUPLICATE_WINDOW_MS, loadSessionBootstrap } from "../shared/session-bootstrap"
+import { BOOTSTRAP_BUDGET_BYTES, DUPLICATE_WINDOW_MS, loadSessionBootstrap } from "../shared/session-bootstrap"
 import { configureRedaction, redactSecrets } from "../shared/redaction"
 import { loadSettings } from "../shared/settings"
 import { extractAllRefs, extractRefsFromAkmOutput, validateRefCandidates } from "../shared/ref-extraction"
@@ -587,24 +587,24 @@ function akmRunChecked(args: string[], input?: string, timeoutMs?: number): { ok
  * user-visible message, or both — hence the relaxed empty check: a
  * user-visible message can ride alone with no model context at all.
  */
-function emitHookContext(eventName: string, body: string, systemMessage?: string): string {
+function emitHookContext(eventName: string, body: string, systemMessage?: string, budgetChars = CONTEXT_BUDGET_CHARS): string {
   const visible = systemMessage?.trim() ?? ""
   if (!body.trim() && !visible) return ""
   const payload: Record<string, unknown> = {}
   if (body.trim()) {
     const marker = "\n\n[truncated for context]"
     let additionalContext = body
-    if (additionalContext.length > CONTEXT_BUDGET_CHARS) {
-      additionalContext = CONTEXT_BUDGET_CHARS <= marker.length
-        ? additionalContext.slice(0, CONTEXT_BUDGET_CHARS)
-        : `${additionalContext.slice(0, CONTEXT_BUDGET_CHARS - marker.length)}${marker}`
+    if (additionalContext.length > budgetChars) {
+      additionalContext = budgetChars <= marker.length
+        ? additionalContext.slice(0, budgetChars)
+        : `${additionalContext.slice(0, budgetChars - marker.length)}${marker}`
     }
     payload.hookSpecificOutput = {
       hookEventName: eventName,
       additionalContext,
     }
   }
-  // CONTEXT_BUDGET_CHARS is a model-context budget and deliberately does not
+  // The budget is a model-context budget and deliberately does not
   // apply here: the user-visible message is a single sentence by construction.
   if (visible) payload.systemMessage = visible
   return JSON.stringify(payload)
@@ -821,7 +821,8 @@ function postToolBatch(): string {
   return ""
 }
 
-function subagentStart(): string {
+/** A subagent starts with none of what SessionStart gave the session, so it is given the project's rules here. */
+async function subagentStart(): Promise<string> {
   const rawInput = readStdin()
   const sid = extractSessionId(rawInput)
   const parsed = safeJsonParse<Record<string, unknown>>(rawInput) ?? {}
@@ -834,11 +835,7 @@ function subagentStart(): string {
     input: { role, taskPreview: task.slice(0, 280) },
     outcome: { status: "ok" },
   })
-  const contextParts = [
-    `# AKM subagent context\nRole: ${role}`,
-    task ? `Task: ${task}` : "",
-  ].filter(Boolean)
-  return contextParts.length > 0 ? emitHookContext("SubagentStart", contextParts.join("\n\n")) : ""
+  return emitBootstrap("SubagentStart", true)
 }
 
 function taskCreated(): string {
@@ -1570,10 +1567,22 @@ function bootstrapDue(sid: string, source: string): boolean {
   }
 }
 
+/** The project's rules, and the most-used list unless `rulesOnly`, as the whole of a hook's message. */
+async function emitBootstrap(eventName: string, rulesOnly: boolean): Promise<string> {
+  const text = await loadSessionBootstrap((args) => akmRunAsync(args), { rulesOnly, budgetBytes: BOOTSTRAP_BUDGET_BYTES })
+  return emitHookContext(eventName, text, undefined, BOOTSTRAP_BUDGET_BYTES)
+}
+
+/** The SessionStart hook beside `session-start`: a host limits each hook's message, so the rules do not share one with the rest. */
+async function sessionRules(): Promise<string> {
+  const rawInput = readStdin()
+  const source = safeJsonParse<{ source?: unknown }>(rawInput)?.source
+  return bootstrapDue(extractSessionId(rawInput), typeof source === "string" ? source : "") ? emitBootstrap("SessionStart", false) : ""
+}
+
 async function sessionStart(): Promise<string> {
   const rawInput = readStdin()
   const sid = extractSessionId(rawInput)
-  const startSource = safeJsonParse<{ source?: unknown }>(rawInput)?.source
   // A wrong or retired setting is said once per session: in session.log, and in the SessionStart message the person sees.
   const settingsNotes = LOADED_SETTINGS.warnings.map((warning) => `AKM plugin settings: ${warning}`)
   for (const note of settingsNotes) appendLog(SESSION_LOG, "settings", note)
@@ -1596,7 +1605,7 @@ async function sessionStart(): Promise<string> {
     )
   }
   appendLog(SESSION_LOG, "akm_ready", "path", akm.displayPath)
-  // First, so the index, the rules and the proposal list below run against a bundle.
+  // First, so the index and the proposal list below run against a bundle.
   const doctorInfo = decodeDoctorInfo(akmRun(["doctor", "info", "--format", "json", "-q"]))
   const { note: setupNote } = await setUpAkmIfNeeded(doctorInfo, (args) => akmRunAsync(args), HARNESS === "codex" ? "codex" : "claude")
   if (setupNote) appendLog(SESSION_LOG, "akm_set_up", "bundle")
@@ -1627,7 +1636,6 @@ async function sessionStart(): Promise<string> {
   // empty context is a leg that cannot succeed — skip it rather than logging an
   // akm_failed per session.
   const cwdContext = gatherCwdContext()
-  const bootstrapWanted = bootstrapDue(sid, typeof startSource === "string" ? startSource : "")
   const [curatedRaw, pendingRaw] = await Promise.all([
     cwdContext ? akmRunAsync(buildCurateArgs(cwdContext, CURATE_LIMIT)) : Promise.resolve(""),
     akmRunAsync(["--format", "json", "-q", "proposal", "list", "--status", "pending"]),
@@ -1676,15 +1684,9 @@ async function sessionStart(): Promise<string> {
   if (sessionWarnings.length > 0) body = `${body}\n\n${sessionWarnings.join("\n")}`
   if (pendingSummary) body = `${body}\n\n${pendingSummary}`
   // Whole blocks only: the context is cut at the budget, and a cut lands mid-block (a half
-  // provenance banner, a clipped note). So the rules and list get what the footer leaves, and the
-  // curated block is added only with as many whole hits as then fit.
+  // provenance banner, a clipped note). So the curated block is added only with as many whole hits as
+  // fit in what the footer leaves.
   const footerRoom = SESSION_START_FOOTER.length + 2
-  if (bootstrapWanted) {
-    const bootstrap = await loadSessionBootstrap((args) => akmRunAsync(args), {
-      budgetChars: CONTEXT_BUDGET_CHARS - body.length - 2 - footerRoom,
-    })
-    if (bootstrap) body = `${body}\n\n${bootstrap}`
-  }
   // Same reasoning as the UserPromptSubmit path: inject the curation, do not
   // point at it. The file remains the untruncated copy.
   const curatedBlock = curatedTrimmed
@@ -1818,6 +1820,8 @@ async function main(): Promise<string> {
   switch (COMMAND) {
     case "session-start":
       return await sessionStart()
+    case "session-rules":
+      return await sessionRules()
     case "curate-prompt":
       return curatePrompt()
     case "user-prompt-expansion":
@@ -1828,7 +1832,7 @@ async function main(): Promise<string> {
     case "post-tool-batch":
       return postToolBatch()
     case "subagent-start":
-      return subagentStart()
+      return await subagentStart()
     case "task-created":
       return taskCreated()
     case "task-completed":

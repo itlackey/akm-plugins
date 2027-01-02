@@ -57,7 +57,7 @@ describe("every reader accepts all three key names and an empty list", () => {
     it(`the session bootstrap lists the most used assets from ${key}`, async () => {
       const run = async (args: string[]) =>
         args[0] === "rules" ? JSON.stringify({ project: { name: "acme" }, bundles: ["b"], rules: [] }) : JSON.stringify({ [key]: [{ ref: "skills/s1", description: "S1" }] })
-      expect(await loadSessionBootstrap(run, { budgetChars: 4000 })).toContain("- skills/s1 — S1")
+      expect(await loadSessionBootstrap(run, { budgetBytes: 4000 })).toContain("- skills/s1 — S1")
     })
   }
 })

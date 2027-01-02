@@ -192,7 +192,7 @@ describe("Codex plugin metadata", () => {
     expect(entry.category).toBe(readJson(codexManifestPath).interface.category)
   })
 
-  it("registers exactly the SessionStart and UserPromptSubmit hooks, inline", () => {
+  it("registers exactly the session, prompt and subagent hooks, inline", () => {
     const codex = readJson(codexManifestPath)
     // An inline `hooks` object replaces default discovery of hooks/hooks.json
     // in Codex, but Claude Code also reads that default path: a file there would
@@ -200,27 +200,34 @@ describe("Codex plugin metadata", () => {
     expect(existsSync(path.join(pluginDir, "hooks/hooks.json"))).toBe(false)
     expect(typeof codex.hooks).toBe("object")
     expect(Object.keys(codex.hooks)).toEqual(["hooks"])
-    expect(Object.keys(codex.hooks.hooks).sort()).toEqual(["SessionStart", "UserPromptSubmit"])
-    for (const event of ["SessionStart", "UserPromptSubmit"]) {
+    expect(Object.keys(codex.hooks.hooks).sort()).toEqual(["SessionStart", "SubagentStart", "UserPromptSubmit"])
+    for (const event of Object.keys(codex.hooks.hooks)) {
       const groups = codex.hooks.hooks[event]
       expect(groups).toHaveLength(1)
       expect(groups[0].matcher).toBeUndefined()
-      expect(groups[0].hooks).toHaveLength(1)
-      expect(groups[0].hooks[0].type).toBe("command")
+      for (const handler of groups[0].hooks) expect(handler.type).toBe("command")
     }
+    expect(Object.values<any>(codex.hooks.hooks).flatMap((groups) => groups[0].hooks)).toHaveLength(CODEX_HOOKS.length)
     // None of the Claude-only lifecycle hooks, auto-feedback or extraction.
-    expect(JSON.stringify(codex.hooks)).not.toMatch(/PostToolUse|SessionEnd|SubagentStart|PostCompact|auto-feedback|extract-session/)
+    expect(JSON.stringify(codex.hooks)).not.toMatch(/PostToolUse|SessionEnd|PostCompact|auto-feedback|extract-session/)
   })
 
-  it("runs the Claude hook's existing session-start and curate-prompt modes", () => {
+  /** Each hook: its event, its place there and the mode it runs. */
+  const CODEX_HOOKS: Array<[string, number, string]> = [
+    ["SessionStart", 0, "session-start"],
+    ["SessionStart", 1, "session-rules"],
+    ["UserPromptSubmit", 0, "curate-prompt"],
+    ["SubagentStart", 0, "subagent-start"],
+  ]
+
+  it("runs the Claude hook's own modes", () => {
     const codex = readJson(codexManifestPath)
     const claude = readJson(claudeManifestPath)
     const hookSource = readFileSync(hookSourcePath, "utf8")
     expect(existsSync(path.join(pluginDir, "hooks/akm-hook.sh"))).toBe(true)
 
-    const modes: Record<string, string> = { SessionStart: "session-start", UserPromptSubmit: "curate-prompt" }
-    for (const [event, mode] of Object.entries(modes)) {
-      const handler = codex.hooks.hooks[event][0].hooks[0]
+    for (const [event, index, mode] of CODEX_HOOKS) {
+      const handler = codex.hooks.hooks[event][0].hooks[index]
       // Pinned whole: the harness label, the state dir and the guard are part of the contract. This is the command
       // Codex runs on macOS and Linux, and Codex hashes it (not `commandWindows`): any edit to it asks every Codex
       // user to trust the hook again, and real-hosts.test.ts pins the hashes this text produces.
@@ -228,7 +235,7 @@ describe("Codex plugin metadata", () => {
         `[ -f "\${PLUGIN_ROOT}/hooks/akm-hook.sh" ] || exit 0; sh "\${PLUGIN_ROOT}/hooks/akm-hook.sh" ${mode} --harness=codex`,
       )
       expect(hookSource).toContain(`case "${mode}":`)
-      const claudeHandler = claude.hooks[event][0].hooks[0]
+      const claudeHandler = claude.hooks[event][0].hooks[index]
       // Claude's own handler is exec form, so it needs neither sh nor a Windows variant.
       expect(claudeHandler.command).toBe("bun")
       expect(claudeHandler.args).toEqual(["\${CLAUDE_PLUGIN_ROOT}/hooks/akm-hook.ts", mode])
@@ -240,8 +247,8 @@ describe("Codex plugin metadata", () => {
 
   it("guards the POSIX command against the plugin directory being deleted under a running session", () => {
     const codex = readJson(codexManifestPath)
-    for (const event of ["SessionStart", "UserPromptSubmit"]) {
-      const handler = codex.hooks.hooks[event][0].hooks[0]
+    for (const [event, index] of CODEX_HOOKS) {
+      const handler = codex.hooks.hooks[event][0].hooks[index]
       // Codex 0.147's start-up marketplace upgrade runs while the first session after a release is being created:
       // that session starts with the previous version's absolute hook path, and the upgrade then deletes that
       // version's directory. `sh <missing script>` exits 2, which Codex counts as a block (SessionStart Failed, the
@@ -254,9 +261,8 @@ describe("Codex plugin metadata", () => {
 
   it("gives Windows a command that is plain `bun`, with the harness as an argument", () => {
     const codex = readJson(codexManifestPath)
-    const modes: Record<string, string> = { SessionStart: "session-start", UserPromptSubmit: "curate-prompt" }
-    for (const [event, mode] of Object.entries(modes)) {
-      const handler = codex.hooks.hooks[event][0].hooks[0]
+    for (const [event, index, mode] of CODEX_HOOKS) {
+      const handler = codex.hooks.hooks[event][0].hooks[index]
       // Codex runs a Windows hook through PowerShell (pwsh, else powershell.exe) and, when it knows no shell, cmd.exe:
       // `NAME=value command` and `sh` are not either's syntax, and Git Bash is not something a Windows machine has.
       // One quoted path and bare words is valid in PowerShell, cmd.exe and sh alike.

@@ -136,7 +136,7 @@ function payloadFor(mode: string, sandbox: Sandbox): unknown {
     case "post-tool-batch":
       return { ...common, tools: [{ tool: "Bash", input: { command: "echo hi" } }] }
     case "subagent-start":
-      return { ...common, agent: "Explore", prompt: "look around the repository" }
+      return { ...common, agent_id: "a51dab65a0b7ee371", agent_type: "Explore" }
     case "task-created":
       return { ...common, task_id: "t1", title: "write the tests" }
     case "task-completed":

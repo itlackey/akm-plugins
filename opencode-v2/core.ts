@@ -25,7 +25,7 @@ import { extractRefsFromAkmOutput } from "../claude/shared/ref-extraction"
 import { configureRedaction, redactObject } from "../claude/shared/redaction"
 import { loadSettings, type PluginSettings } from "../claude/shared/settings"
 import { createAkmSetup, extractHasModel } from "../claude/shared/akm-setup"
-import { loadSessionBootstrap } from "../claude/shared/session-bootstrap"
+import { BOOTSTRAP_BUDGET_BYTES, loadSessionBootstrap } from "../claude/shared/session-bootstrap"
 import { createBundleDirResolver } from "../opencode-shared/bundle"
 import { createSessionBootstrap } from "../opencode-shared/session-bootstrap"
 import { afterFirstRead } from "../opencode-shared/cold-start"
@@ -55,8 +55,6 @@ import {
   AKM_READONLY_HINTS_PREFIX,
   RECALLED_CONTENT_PROVENANCE,
   applyContextBudget,
-  bootstrapBudgetChars,
-  curatedTextChars,
   EXTRACT_MIN_INTERVAL_MS,
   gatherCwdContext,
   recallCurate,
@@ -159,7 +157,8 @@ export function createCore(options: CoreOptions) {
   const extractMinIntervalMs = options.extractMinIntervalMs ?? EXTRACT_MIN_INTERVAL_MS
   const sessions = new Map<string, SessionState>()
   // A subagent's child session: its prompt is model-written and its work is part of the parent session,
-  // so it gets no recall, no learning signals and no extraction of its own.
+  // so it gets no recall, no learning signals and no extraction of its own. Its context is a fresh
+  // one, so it is given the project's rules.
   const childSessions = new Set<string>()
   const resolveCommand = options.resolveCommand ?? (() => resolveAkmCommand(options.moduleUrl, PACKAGE_NAME))
   const extractSession = options.extract ?? spawnSessionExtract
@@ -207,7 +206,7 @@ export function createCore(options: CoreOptions) {
         log("warn", "AKM session bootstrap lookup failed", { operation: "session-bootstrap", sessionID, args, error: result.error })
         return ""
       },
-      { readonly, project: await projectFor(sessionID), budgetChars: bootstrapBudgetChars(curatedTextChars(settings.curateLimit)) },
+      { readonly, project: await projectFor(sessionID), rulesOnly: childSessions.has(sessionID), budgetBytes: BOOTSTRAP_BUDGET_BYTES },
     )
   })
   // First run: akm is set up, once per process, before anything reads the bundle (claude/shared/akm-setup.ts).
@@ -442,18 +441,17 @@ export function createCore(options: CoreOptions) {
       if (setupNote) log("info", setupNote, { subsystem: "setup" })
       // A session the plugin first sees here (a resumed one) is loaded now; a compaction's reload
       // finishes before this request goes out.
-      // A subagent's child session works inside its parent's context: no sections of its own.
-      if (!childSessions.has(sessionID)) void bootstrap.ensure(sessionID)
+      void bootstrap.ensure(sessionID)
+      // The rules lead, outside the budget of the rest.
+      const rulesAndList = await bootstrap.text(sessionID)
       const blocks = [
-        // The rules lead: they are the standing guidance, and the budget cuts from the end.
-        childSessions.has(sessionID) ? "" : await bootstrap.text(sessionID),
         st?.curated ? `${RECALLED_CONTENT_PROVENANCE}${st.curated}${AKM_CURATED_TAIL}` : "",
         readonly ? AKM_READONLY_HINTS_PREFIX : AKM_HINTS_PREFIX,
         setupNote,
         // The pending-proposal nag: only when something awaits review (cached for a minute).
         readonly ? "" : await pendingProposals.contextBlock(sessionID),
       ]
-      return applyContextBudget(blocks).join("\n\n")
+      return [rulesAndList, ...applyContextBudget(blocks)].filter(Boolean).join("\n\n")
     } catch (error: unknown) {
       log("error", "AKM session.context hook failed", { hook: "session.context", sessionID, error: formatCliError(error, PACKAGE_NAME) })
       return ""

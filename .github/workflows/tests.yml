@@ -98,7 +98,7 @@ jobs:
 
       # The real hosts, started offline against this checkout's plugin (tests/real-hosts.test.ts):
       # no login and no model call. `claude -p` runs its SessionStart, UserPromptSubmit and SessionEnd
-      # hooks and stops at "Not logged in"; `codex exec` runs its two hooks and its model provider is a
+      # hooks and stops at "Not logged in"; `codex exec` runs its session and prompt hooks and its model provider is a
       # dead local port. Versions are pinned so a run can be compared with the last one.
       - name: Install Claude Code and Codex with npm
         shell: pwsh

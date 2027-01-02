@@ -21,9 +21,6 @@ import {
   AKM_READONLY_HINTS_PREFIX,
   RECALLED_CONTENT_PROVENANCE,
   applyContextBudget,
-  curatedTextChars,
-  AKM_CURATED_POINTER_CHARS,
-  bootstrapBudgetChars,
   createCuratedFileStore,
   gatherCwdContext,
   EXTRACT_MIN_INTERVAL_MS,
@@ -36,7 +33,7 @@ import { createBundleDirResolver } from "../opencode-shared/bundle"
 import { createSessionBootstrap } from "../opencode-shared/session-bootstrap"
 import { loadSettings, type PluginSettings } from "../claude/shared/settings"
 import { createAkmSetup, extractHasModel } from "../claude/shared/akm-setup"
-import { loadSessionBootstrap } from "../claude/shared/session-bootstrap"
+import { BOOTSTRAP_BUDGET_BYTES, loadSessionBootstrap } from "../claude/shared/session-bootstrap"
 import { type EventWriter, buildEventScope, opencodeEventLog, writeOpencodeEvent } from "../opencode-shared/events"
 import {
   classifyToolFeedback,
@@ -937,7 +934,7 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
         })
         return ""
       },
-      { readonly: mode.readonly, budgetChars: bootstrapBudgetChars(mode.readonly ? curatedTextChars(SETTINGS.curateLimit) : AKM_CURATED_POINTER_CHARS) },
+      { readonly: mode.readonly, budgetBytes: BOOTSTRAP_BUDGET_BYTES },
     ),
   )
   // First run: akm is set up, once per process, before anything reads the bundle (claude/shared/akm-setup.ts).
@@ -1096,9 +1093,8 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
         // A session the plugin first sees here (a resumed one) is loaded now; a compaction's
         // reload finishes before this request goes out.
         void bootstrap.ensure(sid)
+        const rulesAndList = await bootstrap.text(sid)
         const blocks = [
-          // The rules lead: they are the standing guidance, and the budget cuts from the end.
-          await bootstrap.text(sid),
           // Payload before framing. applyContextBudget() truncates the first
           // block that overflows and then stops, so whatever leads this array
           // is the thing that cannot be starved: other blocks must not drop the
@@ -1125,7 +1121,8 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
         // would otherwise have no system message at all. Budgeting is
         // unchanged and still happens per block, so joining can only re-seam
         // blocks applyContextBudget already kept.
-        const budgeted = applyContextBudget(blocks)
+        // The rules lead, outside the budget of the rest.
+        const budgeted = [rulesAndList, ...applyContextBudget(blocks)].filter(Boolean)
         if (budgeted.length > 0) {
           const block = budgeted.join("\n\n")
           const last = output.system.length - 1
@@ -1494,11 +1491,9 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
         if (!sid) return
         void bootstrap.ensure(sid)
         const curated = sessionCurated.get(sid)
-        const budgeted = applyContextBudget([
-          await bootstrap.text(sid),
-          curated ? `${RECALLED_CONTENT_PROVENANCE}${curated}${AKM_CURATED_TAIL}` : "",
-          AKM_READONLY_HINTS_PREFIX,
-        ])
+        const rulesAndList = await bootstrap.text(sid)
+        const blocks = [curated ? `${RECALLED_CONTENT_PROVENANCE}${curated}${AKM_CURATED_TAIL}` : "", AKM_READONLY_HINTS_PREFIX]
+        const budgeted = [rulesAndList, ...applyContextBudget(blocks)].filter(Boolean)
         if (budgeted.length === 0) return
         const block = budgeted.join("\n\n")
         const last = output.system.length - 1

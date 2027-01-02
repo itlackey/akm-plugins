@@ -103,7 +103,7 @@ The plugin has no environment variables for its settings. They are the `plugins`
 
 Learning is akm's own switch, `improve.enabled` (`akm setup --learning on|off`): while it is off, no proposal is authored. A wrong value is ignored with a warning in OpenCode's log, and a retired `AKM_*` setting variable is ignored with a warning that names its key. Redaction fails closed: a wrong `redact` value, an unreadable config file, or a retired `AKM_REDACT_PII` / `AKM_REDACT_HIGH_ENTROPY` variable with no config key leaves that redaction on.
 
-Everything that used to be a variable beyond those is a constant: prompt curation is always on, the context budget is 4000 characters, a prompt needs 16 characters to be curated, a tool call may take 60 seconds, the session buffer holds 200 entries, extraction runs at most once per 10 minutes per session, state files are capped at 1 MiB, and the confidence and recurrence thresholds are fixed.
+Everything that used to be a variable beyond those is a constant: prompt curation is always on, the context budget is 4000 characters, the project's rules and most-used list have 9500 bytes of their own, a prompt needs 16 characters to be curated, a tool call may take 60 seconds, the session buffer holds 200 entries, extraction runs at most once per 10 minutes per session, state files are capped at 1 MiB, and the confidence and recurrence thresholds are fixed.
 
 The variables that remain are not settings:
 

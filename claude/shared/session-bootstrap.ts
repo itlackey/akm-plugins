@@ -13,6 +13,16 @@
 
 import { akmResultList } from "./result-list"
 
+/**
+ * What the rules and the list may use together. They travel on their own: a hook message of their own in Claude Code
+ * and Codex, outside the plugin's context budget in OpenCode. Claude Code replaces a message over 10,000 characters
+ * with its first 2,000, and Codex cuts the middle out of one over 2,500 tokens, which it counts as four bytes each. So the
+ * budget is in UTF-8 bytes, and this stays under both.
+ */
+export const BOOTSTRAP_BUDGET_BYTES = 9500
+
+const size = (text: string) => Buffer.byteLength(text)
+
 /** How many most-used assets the list names. */
 export const USAGE_LIST_SIZE = 10
 
@@ -58,8 +68,10 @@ export type BootstrapOptions = {
   project?: string
   /** Read-only OpenCode sessions have no CLI: the text names the `akm_show` tool instead of commands. */
   readonly?: boolean
-  /** Characters this block may use; rule text comes first, then the list. */
-  budgetChars: number
+  /** A subagent's start: the rules and no list. */
+  rulesOnly?: boolean
+  /** UTF-8 bytes this block may use; rule text comes first, then the list. */
+  budgetBytes: number
   /** Test seam: how long the whole load may take. */
   deadlineMs?: number
 }
@@ -68,8 +80,8 @@ export type BootstrapOptions = {
  * The rendered bootstrap block, or "" when there is nothing to say: no rules and no
  * usage history, a failed `akm rules` call, or no budget.
  *
- * The list is read for the project `akm rules` reports; with none, from the first
- * bundle it read, with no selection filters or preferences.
+ * The list is read for the project `akm rules` reports; with none, from the
+ * bundles it read, with no selection filters or preferences.
  */
 export async function loadSessionBootstrap(run: BootstrapRun, options: BootstrapOptions): Promise<string> {
   try {
@@ -80,7 +92,7 @@ export async function loadSessionBootstrap(run: BootstrapRun, options: Bootstrap
 }
 
 async function load(run: BootstrapRun, options: BootstrapOptions): Promise<string> {
-  if (options.budgetChars <= 0) return ""
+  if (options.budgetBytes <= 0) return ""
   const deadline = Date.now() + (options.deadlineMs ?? LOAD_DEADLINE_MS)
   const override = options.project ? ["--project", options.project] : []
   const response = parseJson(await run(["rules", "--format", "json", "-q", ...override]))
@@ -91,7 +103,7 @@ async function load(run: BootstrapRun, options: BootstrapOptions): Promise<strin
     rules.push({ ref: entry.ref, content: entry.content.trim() })
   }
 
-  let remaining = options.budgetChars
+  let remaining = options.budgetBytes
   const sections: string[] = []
 
   if (rules.length > 0) {
@@ -101,23 +113,23 @@ async function load(run: BootstrapRun, options: BootstrapOptions): Promise<strin
         ? ""
         : `Not every rule is shown: ${left.length} of ${rules.length} left out to fit the context budget. ${options.readonly ? `Read them with \`akm_show\`: ${left.map((rule) => rule.ref).join(", ")}.` : "List them all with `akm rules`."}`
     const bodies: string[] = []
-    let used = heading.length
+    let used = size(heading)
     for (const [i, rule] of rules.entries()) {
       const section = `## ${rule.ref}\n${rule.content}`
       // A rule is whole or left out (a clipped rule would read as the full rule); the note for the rest must still fit.
-      if (used + section.length + 2 + leftOutNote(rules.slice(i + 1)).length + 2 > remaining) break
+      if (used + size(section) + 2 + size(leftOutNote(rules.slice(i + 1))) + 2 > remaining) break
       bodies.push(section)
-      used += section.length + 2
+      used += size(section) + 2
     }
     const note = leftOutNote(rules.slice(bodies.length))
     const text = [heading, ...bodies, ...(note ? [note] : [])].join("\n\n")
     sections.push(text)
-    remaining -= text.length + 2
+    remaining -= size(text) + 2
   }
 
-  const usageScope = response.project ? override : ["--project", "none", ...(Array.isArray(response.bundles) && typeof response.bundles[0] === "string" ? ["--from", response.bundles[0]] : [])]
+  const usageScope = response.project ? override : ["--project", "none", ...(Array.isArray(response.bundles) ? response.bundles.flatMap((bundle) => (typeof bundle === "string" ? ["--from", bundle] : [])) : [])]
   const usage: Hit[] =
-    remaining > 0 && Date.now() < deadline
+    !options.rulesOnly && remaining > 0 && Date.now() < deadline
       ? akmResultList(parseJson(await run(["doctor", "metrics", "assets", "--limit", String(USAGE_LIST_SIZE), "--detail", "normal", "--format", "json", "-q", ...usageScope])) ?? {}).flatMap((hit) => {
           const record = hit as { ref?: unknown; description?: unknown } | null
           return typeof record?.ref === "string" && record.ref ? [{ ref: record.ref, description: typeof record.description === "string" ? record.description : "" }] : []
@@ -127,13 +139,13 @@ async function load(run: BootstrapRun, options: BootstrapOptions): Promise<strin
   if (usage.length > 0) {
     const heading = `# AKM assets used most here\nMost used first. Read one with ${options.readonly ? "`akm_show`" : "`akm show <ref>`"} before relying on it.`
     const lines: string[] = []
-    let used = heading.length + 1 + USAGE_CUT_NOTE.length
+    let used = size(heading) + 1 + size(USAGE_CUT_NOTE)
     for (const hit of usage) {
       const description = hit.description.replace(/\s+/g, " ").trim().slice(0, DESCRIPTION_MAX_CHARS)
       const line = description ? `- ${hit.ref} — ${description}` : `- ${hit.ref}`
-      if (used + line.length + 1 > remaining) break
+      if (used + size(line) + 1 > remaining) break
       lines.push(line)
-      used += line.length + 1
+      used += size(line) + 1
     }
     if (lines.length > 0) sections.push([heading, ...lines, ...(lines.length < usage.length ? [USAGE_CUT_NOTE] : [])].join("\n"))
     else if (remaining >= USAGE_LEFT_OUT_NOTE.length) sections.push(USAGE_LEFT_OUT_NOTE)
