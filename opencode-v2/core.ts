@@ -25,7 +25,7 @@ import { extractRefsFromAkmOutput } from "../claude/shared/ref-extraction"
 import { configureRedaction, redactObject } from "../claude/shared/redaction"
 import { loadSettings, type PluginSettings } from "../claude/shared/settings"
 import { createAkmSetup, extractHasModel } from "../claude/shared/akm-setup"
-import { BOOTSTRAP_BUDGET_CHARS, loadSessionBootstrap } from "../claude/shared/session-bootstrap"
+import { BOOTSTRAP_BUDGET_BYTES, loadSessionBootstrap } from "../claude/shared/session-bootstrap"
 import { createBundleDirResolver } from "../opencode-shared/bundle"
 import { createSessionBootstrap } from "../opencode-shared/session-bootstrap"
 import { afterFirstRead } from "../opencode-shared/cold-start"
@@ -206,7 +206,7 @@ export function createCore(options: CoreOptions) {
         log("warn", "AKM session bootstrap lookup failed", { operation: "session-bootstrap", sessionID, args, error: result.error })
         return ""
       },
-      { readonly, project: await projectFor(sessionID), rulesOnly: childSessions.has(sessionID), budgetChars: BOOTSTRAP_BUDGET_CHARS },
+      { readonly, project: await projectFor(sessionID), rulesOnly: childSessions.has(sessionID), budgetBytes: BOOTSTRAP_BUDGET_BYTES },
     )
   })
   // First run: akm is set up, once per process, before anything reads the bundle (claude/shared/akm-setup.ts).

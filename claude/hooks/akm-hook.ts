@@ -25,7 +25,7 @@ import {
 } from "../shared/learning-signals"
 import { isNonTaskPrompt, shouldRecall, stripLeadingEnvelopes } from "../shared/recall-policy"
 import { type DoctorInfo, decodeDoctorInfo, extractHasModel, setUpAkmIfNeeded } from "../shared/akm-setup"
-import { BOOTSTRAP_BUDGET_CHARS, DUPLICATE_WINDOW_MS, loadSessionBootstrap } from "../shared/session-bootstrap"
+import { BOOTSTRAP_BUDGET_BYTES, DUPLICATE_WINDOW_MS, loadSessionBootstrap } from "../shared/session-bootstrap"
 import { configureRedaction, redactSecrets } from "../shared/redaction"
 import { loadSettings } from "../shared/settings"
 import { extractAllRefs, extractRefsFromAkmOutput, validateRefCandidates } from "../shared/ref-extraction"
@@ -1569,8 +1569,8 @@ function bootstrapDue(sid: string, source: string): boolean {
 
 /** The project's rules, and the most-used list unless `rulesOnly`, as the whole of a hook's message. */
 async function emitBootstrap(eventName: string, rulesOnly: boolean): Promise<string> {
-  const text = await loadSessionBootstrap((args) => akmRunAsync(args), { rulesOnly, budgetChars: BOOTSTRAP_BUDGET_CHARS })
-  return emitHookContext(eventName, text, undefined, BOOTSTRAP_BUDGET_CHARS)
+  const text = await loadSessionBootstrap((args) => akmRunAsync(args), { rulesOnly, budgetBytes: BOOTSTRAP_BUDGET_BYTES })
+  return emitHookContext(eventName, text, undefined, BOOTSTRAP_BUDGET_BYTES)
 }
 
 /** The SessionStart hook beside `session-start`: a host limits each hook's message, so the rules do not share one with the rest. */
@@ -1605,7 +1605,7 @@ async function sessionStart(): Promise<string> {
     )
   }
   appendLog(SESSION_LOG, "akm_ready", "path", akm.displayPath)
-  // First, so the index, the rules and the proposal list below run against a bundle.
+  // First, so the index and the proposal list below run against a bundle.
   const doctorInfo = decodeDoctorInfo(akmRun(["doctor", "info", "--format", "json", "-q"]))
   const { note: setupNote } = await setUpAkmIfNeeded(doctorInfo, (args) => akmRunAsync(args), HARNESS === "codex" ? "codex" : "claude")
   if (setupNote) appendLog(SESSION_LOG, "akm_set_up", "bundle")

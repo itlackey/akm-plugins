@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { type FakeAkmAsset, installFakeAkm, readCallLog } from "../evals/lib/fake-akm"
-import { type BootstrapRun, DUPLICATE_WINDOW_MS, USAGE_LIST_SIZE, claimBootstrap, loadSessionBootstrap } from "../claude/shared/session-bootstrap"
+import { BOOTSTRAP_BUDGET_BYTES, type BootstrapRun, DUPLICATE_WINDOW_MS, USAGE_LIST_SIZE, claimBootstrap, loadSessionBootstrap } from "../claude/shared/session-bootstrap"
 import { createSessionBootstrap } from "../opencode-shared/session-bootstrap"
 import { PLUGIN_DIR, codexEffectiveCommand, codexShells, hostEnv, installScriptedAkm, makeBinDir, runClaudeHandler, sandboxPath, substituteCodexPlaceholders, itPosix, type ClaudeHandler, type CodexHandler } from "./host-runtime"
 
@@ -97,7 +97,7 @@ const BIG = 100_000
 describe("loadSessionBootstrap", () => {
   it("gives the project's rules in full under their refs, then its most used assets, refs and descriptions only", async () => {
     const world = makeWorld()
-    const text = await loadSessionBootstrap(world.run(world.acme), { budgetChars: BIG })
+    const text = await loadSessionBootstrap(world.run(world.acme), { budgetBytes: BIG })
     expect(text).toContain("# AKM rules for this session")
     expect(text).toContain("## rules/shared\n- Use tabs")
     expect(text).toContain("## rules/acme-only\n- Acme: no force pushes")
@@ -113,8 +113,8 @@ describe("loadSessionBootstrap", () => {
 
   it("the directory-selected project and an explicit override select the same rules and usage", async () => {
     const world = makeWorld()
-    const byDirectory = await loadSessionBootstrap(world.run(world.acme), { budgetChars: BIG })
-    const byOverride = await loadSessionBootstrap(world.run(world.elsewhere), { project: "acme", budgetChars: BIG })
+    const byDirectory = await loadSessionBootstrap(world.run(world.acme), { budgetBytes: BIG })
+    const byOverride = await loadSessionBootstrap(world.run(world.elsewhere), { project: "acme", budgetBytes: BIG })
     expect(byOverride).toBe(byDirectory)
     // The override is passed to akm as `--project`, on both calls.
     for (const verb of ["rules", "doctor"]) expect(calls(world).some((a) => a[0] === verb && a.join(" ").includes("--project acme"))).toBe(true)
@@ -122,8 +122,8 @@ describe("loadSessionBootstrap", () => {
 
   it("two projects with different usage get different lists and their own rules", async () => {
     const world = makeWorld()
-    const acme = await loadSessionBootstrap(world.run(world.acme), { budgetChars: BIG })
-    const beta = await loadSessionBootstrap(world.run(world.beta), { budgetChars: BIG })
+    const acme = await loadSessionBootstrap(world.run(world.acme), { budgetBytes: BIG })
+    const beta = await loadSessionBootstrap(world.run(world.beta), { budgetBytes: BIG })
     expect(acme).not.toBe(beta)
     expect(beta).toContain("rules/beta-only")
     expect(beta).not.toContain("rules/acme-only")
@@ -133,7 +133,7 @@ describe("loadSessionBootstrap", () => {
 
   it("with no project, takes the shared rules and reads the list from the bundle akm read, with no selection filters or preferences", async () => {
     const world = makeWorld()
-    const text = await loadSessionBootstrap(world.run(world.elsewhere), { budgetChars: BIG })
+    const text = await loadSessionBootstrap(world.run(world.elsewhere), { budgetBytes: BIG })
     expect(text).toContain("rules/shared")
     expect(text).not.toContain("acme-only")
     expect(text).not.toContain("beta-only")
@@ -147,46 +147,56 @@ describe("loadSessionBootstrap", () => {
     expect(argv[1]).not.toContain("--prefer")
   })
 
+  it("with no project and rules of several bundles, reads the list from each, whatever their order", async () => {
+    const argv: string[][] = []
+    const run: BootstrapRun = async (args) => {
+      argv.push(args)
+      return args[0] === "rules" ? JSON.stringify({ ok: true, bundles: ["team", "main"], rules: [{ ref: "team//rules/r", content: "- x" }] }) : JSON.stringify({ results: [] })
+    }
+    await loadSessionBootstrap(run, { budgetBytes: BIG })
+    expect(argv[1].join(" ")).toEndWith("--project none --from team --from main")
+  })
+
   it("with no project and no bundle read, passes `--project none` and no `--from`", async () => {
     const argv: string[][] = []
     const run: BootstrapRun = async (args) => {
       argv.push(args)
       return args[0] === "rules" ? JSON.stringify({ ok: true, bundles: [], rules: [{ ref: "rules/r", content: "- x" }] }) : JSON.stringify({ results: [] })
     }
-    expect(await loadSessionBootstrap(run, { budgetChars: BIG })).toContain("## rules/r")
+    expect(await loadSessionBootstrap(run, { budgetBytes: BIG })).toContain("## rules/r")
     expect(argv[1].slice(-2)).toEqual(["--project", "none"])
     expect(argv[1]).not.toContain("--from")
   })
 
   it("a project with rules and no usage history still gets its rules, and no list that implies a history", async () => {
     const world = makeWorld({ usage: [] })
-    const text = await loadSessionBootstrap(world.run(world.acme), { budgetChars: BIG })
+    const text = await loadSessionBootstrap(world.run(world.acme), { budgetBytes: BIG })
     expect(text).toContain("## rules/acme-only")
     expect(text).not.toContain("used most")
   })
 
   it("a project with usage and no rules gets the list alone", async () => {
     const world = makeWorld({ assets: [asset("skill", "deploy")], usage: [{ ref: "skills/deploy", project: "acme" }] })
-    const text = await loadSessionBootstrap(world.run(world.acme), { budgetChars: BIG })
+    const text = await loadSessionBootstrap(world.run(world.acme), { budgetBytes: BIG })
     expect(text).not.toContain("# AKM rules")
     expect(text).toContain("- skills/deploy — deploy description")
   })
 
   it("has nothing to say with no rules and no history", async () => {
     const world = makeWorld({ assets: [asset("skill", "deploy")], usage: [] })
-    expect(await loadSessionBootstrap(world.run(world.acme), { budgetChars: BIG })).toBe("")
+    expect(await loadSessionBootstrap(world.run(world.acme), { budgetBytes: BIG })).toBe("")
   })
 
   it("makes one `rules` call and one list call, and no search or show", async () => {
     const world = makeWorld()
-    await loadSessionBootstrap(world.run(world.acme), { budgetChars: BIG })
+    await loadSessionBootstrap(world.run(world.acme), { budgetBytes: BIG })
     expect(calls(world).map((a) => a.slice(0, a[0] === "doctor" ? 3 : 1).join(" "))).toEqual(["rules", "doctor metrics assets"])
     expect(existsSync(world.usageFile)).toBe(false)
   })
 
   it("rulesOnly gives the rules and does not read the list", async () => {
     const world = makeWorld()
-    const text = await loadSessionBootstrap(world.run(world.acme), { rulesOnly: true, budgetChars: BIG })
+    const text = await loadSessionBootstrap(world.run(world.acme), { rulesOnly: true, budgetBytes: BIG })
     expect(text).toBe(rulesSection([["acme-only", "- Acme: no force pushes"], ["shared", "- Use tabs"]]))
     expect(calls(world).map((a) => a[0])).toEqual(["rules"])
   })
@@ -194,7 +204,7 @@ describe("loadSessionBootstrap", () => {
   it("leaves out whole rules that do not fit and says how many, never clipping one", async () => {
     const rules = Array.from({ length: 6 }, (_, n) => rule(`r${n}`, `- ${"x".repeat(100)} rule ${n}`))
     const world = makeWorld({ assets: rules, usage: [] })
-    const text = await loadSessionBootstrap(world.run(world.acme), { budgetChars: 700 })
+    const text = await loadSessionBootstrap(world.run(world.acme), { budgetBytes: 700 })
     const shown = [...text.matchAll(/^## rules\/r(\d)\n- x{100} rule \1$/gm)]
     expect(shown.length).toBeGreaterThan(0)
     expect(shown.length).toBeLessThan(6)
@@ -203,15 +213,24 @@ describe("loadSessionBootstrap", () => {
     expect(text.length).toBeLessThanOrEqual(700)
   })
 
+  it("the budget is bytes, as Codex counts: rules in another script are left out before a host would cut them", async () => {
+    const rules = Array.from({ length: 6 }, (_, n) => rule(`r${n}`, `- ${"規".repeat(1000)}`))
+    const world = makeWorld({ assets: rules, usage: [] })
+    const text = await loadSessionBootstrap(world.run(world.acme), { budgetBytes: BOOTSTRAP_BUDGET_BYTES })
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(BOOTSTRAP_BUDGET_BYTES)
+    expect(text).toContain(`## rules/r2\n- ${"規".repeat(1000)}`)
+    expect(text).toContain("Not every rule is shown: 3 of 6 left out")
+  })
+
   it("a full rule list is not annotated", async () => {
     const world = makeWorld({ assets: [rule("a", "- one"), rule("b", "- two")], usage: [] })
-    expect(await loadSessionBootstrap(world.run(world.acme), { budgetChars: BIG })).not.toContain("Not every rule")
+    expect(await loadSessionBootstrap(world.run(world.acme), { budgetBytes: BIG })).not.toContain("Not every rule")
   })
 
   it("puts rule text before the list and cuts the list to what is left, saying so", async () => {
     const usage = Array.from({ length: 6 }, (_, n) => ({ ref: `skills/s${n}`, project: "acme" }))
     const world = makeWorld({ assets: [rule("a", "- keep"), ...usage.map((u, n) => asset("skill", `s${n}`, "d".repeat(80)))], usage })
-    const text = await loadSessionBootstrap(world.run(world.acme), { budgetChars: 500 })
+    const text = await loadSessionBootstrap(world.run(world.acme), { budgetBytes: 500 })
     expect(text).toContain("## rules/a\n- keep")
     expect(text).toContain("(The list was cut to fit the context budget.)")
     expect(text.length).toBeLessThanOrEqual(500)
@@ -220,23 +239,23 @@ describe("loadSessionBootstrap", () => {
   it("lists at most USAGE_LIST_SIZE assets", async () => {
     const usage = Array.from({ length: USAGE_LIST_SIZE + 4 }, (_, n) => ({ ref: `skills/s${String(n).padStart(2, "0")}`, project: "acme" }))
     const world = makeWorld({ assets: usage.map((u, n) => asset("skill", `s${String(n).padStart(2, "0")}`)), usage })
-    const text = await loadSessionBootstrap(world.run(world.acme), { budgetChars: BIG })
+    const text = await loadSessionBootstrap(world.run(world.acme), { budgetBytes: BIG })
     expect(text.split("\n").filter((line) => line.startsWith("- skills/"))).toHaveLength(USAGE_LIST_SIZE)
   })
 
   it("returns nothing, and does not throw, when akm fails or has no room", async () => {
-    expect(await loadSessionBootstrap(async () => "", { budgetChars: BIG })).toBe("")
-    expect(await loadSessionBootstrap(async () => "not json", { budgetChars: BIG })).toBe("")
-    expect(await loadSessionBootstrap(async () => { throw new Error("spawn failed") }, { budgetChars: BIG })).toBe("")
+    expect(await loadSessionBootstrap(async () => "", { budgetBytes: BIG })).toBe("")
+    expect(await loadSessionBootstrap(async () => "not json", { budgetBytes: BIG })).toBe("")
+    expect(await loadSessionBootstrap(async () => { throw new Error("spawn failed") }, { budgetBytes: BIG })).toBe("")
     const world = makeWorld()
-    expect(await loadSessionBootstrap(world.run(world.acme), { budgetChars: 0 })).toBe("")
+    expect(await loadSessionBootstrap(world.run(world.acme), { budgetBytes: 0 })).toBe("")
   })
 
   it("keeps the other half when one lookup fails", async () => {
     const world = makeWorld()
     const real = world.run(world.acme)
     const noList: BootstrapRun = async (args) => (args[0] === "doctor" ? "" : real(args))
-    const text = await loadSessionBootstrap(noList, { budgetChars: BIG })
+    const text = await loadSessionBootstrap(noList, { budgetBytes: BIG })
     expect(text).toContain("## rules/acme-only")
     expect(text).not.toContain("used most")
   })
@@ -533,7 +552,7 @@ describe("loadSessionBootstrap: failures, sources and time", () => {
     const world = makeWorld()
     const real = world.run(world.acme)
     const flaky: BootstrapRun = async (args) => (args[0] === "rules" ? "" : real(args))
-    expect(await loadSessionBootstrap(flaky, { budgetChars: BIG })).toBe("")
+    expect(await loadSessionBootstrap(flaky, { budgetBytes: BIG })).toBe("")
     expect(calls(world).map((a) => a[0])).toEqual([])
   })
 
@@ -541,7 +560,7 @@ describe("loadSessionBootstrap: failures, sources and time", () => {
     const world = makeWorld()
     const real = world.run(world.elsewhere)
     const rejecting: BootstrapRun = async (args) => (args.includes("bogus") ? "" : real(args))
-    expect(await loadSessionBootstrap(rejecting, { project: "bogus", budgetChars: BIG })).toBe("")
+    expect(await loadSessionBootstrap(rejecting, { project: "bogus", budgetBytes: BIG })).toBe("")
     expect(calls(world)).toEqual([])
   })
 
@@ -551,7 +570,7 @@ describe("loadSessionBootstrap: failures, sources and time", () => {
       assets: [rule("shared", "- Use tabs"), { ...rule("elsewhere", "- Other bundle rule"), bundle: "other" }, asset("skill", "mine"), other(asset("skill", "theirs"))],
       usage: [{ ref: "skills/mine" }, { ref: "skills/theirs" }, { ref: "skills/theirs" }],
     })
-    const text = await loadSessionBootstrap(world.run(world.elsewhere), { budgetChars: BIG })
+    const text = await loadSessionBootstrap(world.run(world.elsewhere), { budgetBytes: BIG })
     expect(text).toContain("rules/shared")
     expect(text).toContain("skills/mine")
     expect(text).not.toContain("elsewhere")
@@ -560,7 +579,7 @@ describe("loadSessionBootstrap: failures, sources and time", () => {
 
   it("reads no list once its deadline has passed", async () => {
     const world = makeWorld()
-    const text = await loadSessionBootstrap(world.run(world.acme), { budgetChars: BIG, deadlineMs: 0 })
+    const text = await loadSessionBootstrap(world.run(world.acme), { budgetBytes: BIG, deadlineMs: 0 })
     expect(calls(world).map((a) => a[0])).toEqual(["rules"])
     expect(text).toContain("## rules/acme-only")
     expect(text).not.toContain("used most")
@@ -568,20 +587,20 @@ describe("loadSessionBootstrap: failures, sources and time", () => {
 
   it("says when the list was left out because no line fit", async () => {
     const world = makeWorld({ assets: [rule("a", "- keep"), asset("skill", "deploy", "d".repeat(160))], usage: [{ ref: "skills/deploy", project: "acme" }] })
-    const tight = await loadSessionBootstrap(world.run(world.acme), { budgetChars: 340 })
+    const tight = await loadSessionBootstrap(world.run(world.acme), { budgetBytes: 340 })
     expect(tight).toContain("## rules/a")
     expect(tight).toContain("The list of most-used assets was left out")
   })
 
   it("read-only sessions are pointed at the akm tool, naming the rules left out, not at the CLI", async () => {
     const cut = makeWorld({ assets: Array.from({ length: 4 }, (_, n) => rule(`r${n}`, `- ${"x".repeat(200)}`)), usage: [] })
-    const rules = await loadSessionBootstrap(cut.run(cut.acme), { budgetChars: 500, readonly: true })
+    const rules = await loadSessionBootstrap(cut.run(cut.acme), { budgetBytes: 500, readonly: true })
     expect(rules).toMatch(/Read them with `akm_show`: rules\/r\d(, rules\/r\d)*\./)
     expect(rules).not.toContain("akm rules")
     expect(rules.length).toBeLessThanOrEqual(500)
 
     const world = makeWorld()
-    const text = await loadSessionBootstrap(world.run(world.acme), { budgetChars: BIG, readonly: true })
+    const text = await loadSessionBootstrap(world.run(world.acme), { budgetBytes: BIG, readonly: true })
     expect(text).toContain("Read one with `akm_show` before relying on it.")
     expect(text).not.toContain("akm show <ref>")
   })

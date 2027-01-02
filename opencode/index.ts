@@ -33,7 +33,7 @@ import { createBundleDirResolver } from "../opencode-shared/bundle"
 import { createSessionBootstrap } from "../opencode-shared/session-bootstrap"
 import { loadSettings, type PluginSettings } from "../claude/shared/settings"
 import { createAkmSetup, extractHasModel } from "../claude/shared/akm-setup"
-import { BOOTSTRAP_BUDGET_CHARS, loadSessionBootstrap } from "../claude/shared/session-bootstrap"
+import { BOOTSTRAP_BUDGET_BYTES, loadSessionBootstrap } from "../claude/shared/session-bootstrap"
 import { type EventWriter, buildEventScope, opencodeEventLog, writeOpencodeEvent } from "../opencode-shared/events"
 import {
   classifyToolFeedback,
@@ -934,7 +934,7 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
         })
         return ""
       },
-      { readonly: mode.readonly, budgetChars: BOOTSTRAP_BUDGET_CHARS },
+      { readonly: mode.readonly, budgetBytes: BOOTSTRAP_BUDGET_BYTES },
     ),
   )
   // First run: akm is set up, once per process, before anything reads the bundle (claude/shared/akm-setup.ts).
