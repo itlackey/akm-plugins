@@ -90,6 +90,7 @@ const CURATE_TIMEOUT = SETTINGS.curateTimeoutSeconds
 // starting node starting bun: the first call after boot took 2.9 s on a CI runner
 // (0.4 s after that), too close to 3 s to tell a cold start from a wedged binary.
 const VERSION_TIMEOUT_MS = process.platform === "win32" ? 10_000 : 3000
+// What the plugin adds to a context, the project's rules apart: those are instructions and are sent whole.
 const CONTEXT_BUDGET_CHARS = 4000
 // Never under Codex, whatever `plugins.autoFeedback` says: its PostToolUse gives a
 // Bash command's output but no exit status (and it has no failure event), so a
@@ -592,20 +593,11 @@ function emitHookContext(eventName: string, body: string, systemMessage?: string
   if (!body.trim() && !visible) return ""
   const payload: Record<string, unknown> = {}
   if (body.trim()) {
-    const marker = "\n\n[truncated for context]"
-    let additionalContext = body
-    if (additionalContext.length > CONTEXT_BUDGET_CHARS) {
-      additionalContext = CONTEXT_BUDGET_CHARS <= marker.length
-        ? additionalContext.slice(0, CONTEXT_BUDGET_CHARS)
-        : `${additionalContext.slice(0, CONTEXT_BUDGET_CHARS - marker.length)}${marker}`
-    }
     payload.hookSpecificOutput = {
       hookEventName: eventName,
-      additionalContext,
+      additionalContext: body,
     }
   }
-  // CONTEXT_BUDGET_CHARS is a model-context budget and deliberately does not
-  // apply here: the user-visible message is a single sentence by construction.
   if (visible) payload.systemMessage = visible
   return JSON.stringify(payload)
 }
@@ -821,24 +813,23 @@ function postToolBatch(): string {
   return ""
 }
 
-function subagentStart(): string {
+/**
+ * A subagent starts with none of what SessionStart gave the session, so it is given the project's
+ * rules here. Claude Code sends the agent's id and type, not its task.
+ */
+async function subagentStart(): Promise<string> {
   const rawInput = readStdin()
   const sid = extractSessionId(rawInput)
-  const parsed = safeJsonParse<Record<string, unknown>>(rawInput) ?? {}
-  const role = typeof parsed.agent === "string" ? parsed.agent : typeof parsed.role === "string" ? parsed.role : "subagent"
-  const task = sanitize(flattenText(parsed.task) || flattenText(parsed.prompt) || "")
+  const agentType = safeJsonParse<{ agent_type?: unknown }>(rawInput)?.agent_type
   writeMemoryEvent({
     event: "subagent_started",
     sessionId: sid || undefined,
     scope: buildScope(sid),
-    input: { role, taskPreview: task.slice(0, 280) },
+    input: { agentType: typeof agentType === "string" ? agentType : "" },
     outcome: { status: "ok" },
   })
-  const contextParts = [
-    `# AKM subagent context\nRole: ${role}`,
-    task ? `Task: ${task}` : "",
-  ].filter(Boolean)
-  return contextParts.length > 0 ? emitHookContext("SubagentStart", contextParts.join("\n\n")) : ""
+  const { rules } = await loadSessionBootstrap((args) => akmRunAsync(args), { budgetChars: 0 })
+  return emitHookContext("SubagentStart", rules)
 }
 
 function taskCreated(): string {
@@ -1493,7 +1484,7 @@ function curatePrompt(): string {
   })
   if (!curated.trim()) return ""
     // The curated results go into the model's context DIRECTLY, trimmed to
-    // CONTEXT_BUDGET_CHARS by emitHookContext.
+    // CONTEXT_BUDGET_CHARS below.
     //
     // This used to inject a one-line pointer at the file below instead, to
     // keep the per-turn budget spend near zero. That trade does not pay:
@@ -1514,7 +1505,9 @@ function curatePrompt(): string {
     // tagRecalledContent carries the provenance banner marking this as
     // RECALLED DATA rather than instructions — it must travel with the content
     // into context, not stay behind in the file.
-    return emitHookContext("UserPromptSubmit", `${tagged}\n\n${CURATED_CONTEXT_TAIL}`)
+    const context = `${tagged}\n\n${CURATED_CONTEXT_TAIL}`
+    const marker = "\n\n[truncated for context]"
+    return emitHookContext("UserPromptSubmit", context.length > CONTEXT_BUDGET_CHARS ? `${context.slice(0, CONTEXT_BUDGET_CHARS - marker.length)}${marker}` : context)
 }
 
 const BOOTSTRAP_DIR = path.join(STATE_DIR, "bootstrap")
@@ -1675,20 +1668,24 @@ async function sessionStart(): Promise<string> {
   let body = `${SESSION_START_HEADER}\n\nIn this session \`akm\` means \`bun "${BUNDLED_AKM_CLI}"\`: run every akm command above, and any akm hint in tool output, that way. Do not use any other \`akm\`.`
   if (sessionWarnings.length > 0) body = `${body}\n\n${sessionWarnings.join("\n")}`
   if (pendingSummary) body = `${body}\n\n${pendingSummary}`
-  // Whole blocks only: the context is cut at the budget, and a cut lands mid-block (a half
-  // provenance banner, a clipped note). So the rules and list get what the footer leaves, and the
-  // curated block is added only with as many whole hits as then fit.
+  // Whole blocks only: nothing here is cut mid-block (a half provenance banner, a clipped note). The
+  // rules go in whole, outside the budget. The list and the curated block share what the budget
+  // leaves after the footer, the curated block with as many whole hits as fit.
   const footerRoom = SESSION_START_FOOTER.length + 2
+  let rulesSize = 0
+  const room = () => CONTEXT_BUDGET_CHARS + rulesSize - body.length - footerRoom
   if (bootstrapWanted) {
-    const bootstrap = await loadSessionBootstrap((args) => akmRunAsync(args), {
-      budgetChars: CONTEXT_BUDGET_CHARS - body.length - 2 - footerRoom,
-    })
-    if (bootstrap) body = `${body}\n\n${bootstrap}`
+    const bootstrap = await loadSessionBootstrap((args) => akmRunAsync(args), { budgetChars: room() - 2 })
+    if (bootstrap.rules) {
+      body = `${body}\n\n${bootstrap.rules}`
+      rulesSize = bootstrap.rules.length + 2
+    }
+    if (bootstrap.list) body = `${body}\n\n${bootstrap.list}`
   }
   // Same reasoning as the UserPromptSubmit path: inject the curation, do not
   // point at it. The file remains the untruncated copy.
   const curatedBlock = curatedTrimmed
-    ? fitCurated(curatedTrimmed, CONTEXT_BUDGET_CHARS - body.length - footerRoom - 4 - tagRecalledContent("").length - CURATED_CONTEXT_TAIL.length)
+    ? fitCurated(curatedTrimmed, room() - 4 - tagRecalledContent("").length - CURATED_CONTEXT_TAIL.length)
     : ""
   if (curatedBlock) body = `${body}\n\n${tagRecalledContent(curatedBlock)}\n\n${CURATED_CONTEXT_TAIL}`
   body = `${body}\n\n${SESSION_START_FOOTER}`
@@ -1828,7 +1825,7 @@ async function main(): Promise<string> {
     case "post-tool-batch":
       return postToolBatch()
     case "subagent-start":
-      return subagentStart()
+      return await subagentStart()
     case "task-created":
       return taskCreated()
     case "task-completed":

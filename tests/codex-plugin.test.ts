@@ -192,7 +192,7 @@ describe("Codex plugin metadata", () => {
     expect(entry.category).toBe(readJson(codexManifestPath).interface.category)
   })
 
-  it("registers exactly the SessionStart and UserPromptSubmit hooks, inline", () => {
+  it("registers exactly the SessionStart, UserPromptSubmit and SubagentStart hooks, inline", () => {
     const codex = readJson(codexManifestPath)
     // An inline `hooks` object replaces default discovery of hooks/hooks.json
     // in Codex, but Claude Code also reads that default path: a file there would
@@ -200,8 +200,8 @@ describe("Codex plugin metadata", () => {
     expect(existsSync(path.join(pluginDir, "hooks/hooks.json"))).toBe(false)
     expect(typeof codex.hooks).toBe("object")
     expect(Object.keys(codex.hooks)).toEqual(["hooks"])
-    expect(Object.keys(codex.hooks.hooks).sort()).toEqual(["SessionStart", "UserPromptSubmit"])
-    for (const event of ["SessionStart", "UserPromptSubmit"]) {
+    expect(Object.keys(codex.hooks.hooks).sort()).toEqual(["SessionStart", "SubagentStart", "UserPromptSubmit"])
+    for (const event of Object.keys(codex.hooks.hooks)) {
       const groups = codex.hooks.hooks[event]
       expect(groups).toHaveLength(1)
       expect(groups[0].matcher).toBeUndefined()
@@ -209,17 +209,18 @@ describe("Codex plugin metadata", () => {
       expect(groups[0].hooks[0].type).toBe("command")
     }
     // None of the Claude-only lifecycle hooks, auto-feedback or extraction.
-    expect(JSON.stringify(codex.hooks)).not.toMatch(/PostToolUse|SessionEnd|SubagentStart|PostCompact|auto-feedback|extract-session/)
+    expect(JSON.stringify(codex.hooks)).not.toMatch(/PostToolUse|SessionEnd|PostCompact|auto-feedback|extract-session/)
   })
 
-  it("runs the Claude hook's existing session-start and curate-prompt modes", () => {
+  const CODEX_MODES: Record<string, string> = { SessionStart: "session-start", UserPromptSubmit: "curate-prompt", SubagentStart: "subagent-start" }
+
+  it("runs the Claude hook's own modes", () => {
     const codex = readJson(codexManifestPath)
     const claude = readJson(claudeManifestPath)
     const hookSource = readFileSync(hookSourcePath, "utf8")
     expect(existsSync(path.join(pluginDir, "hooks/akm-hook.sh"))).toBe(true)
 
-    const modes: Record<string, string> = { SessionStart: "session-start", UserPromptSubmit: "curate-prompt" }
-    for (const [event, mode] of Object.entries(modes)) {
+    for (const [event, mode] of Object.entries(CODEX_MODES)) {
       const handler = codex.hooks.hooks[event][0].hooks[0]
       // Pinned whole: the harness label, the state dir and the guard are part of the contract. This is the command
       // Codex runs on macOS and Linux, and Codex hashes it (not `commandWindows`): any edit to it asks every Codex
@@ -240,7 +241,7 @@ describe("Codex plugin metadata", () => {
 
   it("guards the POSIX command against the plugin directory being deleted under a running session", () => {
     const codex = readJson(codexManifestPath)
-    for (const event of ["SessionStart", "UserPromptSubmit"]) {
+    for (const event of Object.keys(CODEX_MODES)) {
       const handler = codex.hooks.hooks[event][0].hooks[0]
       // Codex 0.147's start-up marketplace upgrade runs while the first session after a release is being created:
       // that session starts with the previous version's absolute hook path, and the upgrade then deletes that
@@ -254,8 +255,7 @@ describe("Codex plugin metadata", () => {
 
   it("gives Windows a command that is plain `bun`, with the harness as an argument", () => {
     const codex = readJson(codexManifestPath)
-    const modes: Record<string, string> = { SessionStart: "session-start", UserPromptSubmit: "curate-prompt" }
-    for (const [event, mode] of Object.entries(modes)) {
+    for (const [event, mode] of Object.entries(CODEX_MODES)) {
       const handler = codex.hooks.hooks[event][0].hooks[0]
       // Codex runs a Windows hook through PowerShell (pwsh, else powershell.exe) and, when it knows no shell, cmd.exe:
       // `NAME=value command` and `sh` are not either's syntax, and Git Bash is not something a Windows machine has.

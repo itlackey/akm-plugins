@@ -980,6 +980,18 @@ describe("akm-opencode plugin", () => {
       }
     })
 
+    it("rules longer than the context budget arrive whole, with the guidance and the list still there", async () => {
+      const long = `- ${"r".repeat(6000)}`
+      mockAkmRules.mockImplementation(async () => ({ ok: true, shape: "rules", project: { name: "acme" }, bundles: ["main"], rules: [{ ref: "rules/long", description: "Long", content: long }, { ref: "rules/r1", description: "R1", content: "- Keep changes small" }] }))
+      const hooks = await AkmPlugin(createPluginInput())
+      await hooks.event!({ event: { type: "session.created", properties: { sessionID: "boot-long" } } } as any)
+      const injected = await transform(hooks, "boot-long")
+      expect(injected).toContain(`## rules/long\n${long}\n\n## rules/r1\n- Keep changes small`)
+      expect(injected).not.toContain("[truncated for context]")
+      expect(injected).toContain("- skills/used-most — Used most")
+      expect(injected).toContain("# AKM is available in this session")
+    })
+
     it("loads once per session start however many requests follow, and again after each compaction, not for a duplicate event", async () => {
       const hooks = await AkmPlugin(createPluginInput())
       await hooks.event!({ event: { type: "session.created", properties: { sessionID: "boot-2" } } } as any)

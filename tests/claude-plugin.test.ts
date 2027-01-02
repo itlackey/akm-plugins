@@ -2653,38 +2653,6 @@ exit 0
     expect(readFileSync(callLog, "utf8")).toContain("info --format json -q")
   })
 
-  itPosix("subagent-start injects scoped AKM context", () => {
-    const tempDir = makeTempDir()
-    const binDir = path.join(tempDir, "bin")
-    const stateDir = path.join(tempDir, "state")
-    const bundleDir = makeBundle(tempDir, ["workflows/release"])
-    mkdirSync(binDir, { recursive: true })
-    mkdirSync(stateDir, { recursive: true })
-
-    writeFileSync(
-      path.join(binDir, "akm"),
-      `#!/usr/bin/env sh
-exit 0
-`,
-    )
-    chmodSync(path.join(binDir, "akm"), 0o755)
-
-    const stdout = runHook(["subagent-start"], {
-      input: JSON.stringify({ session_id: "sess-subagent-1", agent: "reviewer", task: "Review auth middleware" }),
-      env: {
-        HOME: tempDir,
-        PATH: `${binDir}:/usr/bin:/bin`,
-        XDG_STATE_HOME: stateDir,
-        AKM_BUNDLE_DIR: bundleDir,
-      },
-    })
-
-    const payload = JSON.parse(stdout.trim())
-    expect(payload.hookSpecificOutput.hookEventName).toBe("SubagentStart")
-    expect(payload.hookSpecificOutput.additionalContext).toContain("Role: reviewer")
-    expect(payload.hookSpecificOutput.additionalContext).toContain("Review auth middleware")
-  })
-
   it("task-created and task-completed log task lifecycle without breaking", () => {
     const tempDir = makeTempDir()
     const stateDir = path.join(tempDir, "state")

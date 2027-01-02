@@ -48,6 +48,18 @@
             }
           ]
         }
+      ],
+      "SubagentStart": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "[ -f \"${PLUGIN_ROOT}/hooks/akm-hook.sh\" ] || exit 0; sh \"${PLUGIN_ROOT}/hooks/akm-hook.sh\" subagent-start --harness=codex",
+              "commandWindows": "bun \"${PLUGIN_ROOT}/hooks/akm-hook.ts\" subagent-start --harness=codex",
+              "timeout": 15
+            }
+          ]
+        }
       ]
     }
   },

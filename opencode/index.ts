@@ -1096,9 +1096,9 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
         // A session the plugin first sees here (a resumed one) is loaded now; a compaction's
         // reload finishes before this request goes out.
         void bootstrap.ensure(sid)
+        const held = await bootstrap.text(sid)
         const blocks = [
-          // The rules lead: they are the standing guidance, and the budget cuts from the end.
-          await bootstrap.text(sid),
+          held.list,
           // Payload before framing. applyContextBudget() truncates the first
           // block that overflows and then stops, so whatever leads this array
           // is the thing that cannot be starved: other blocks must not drop the
@@ -1125,7 +1125,8 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
         // would otherwise have no system message at all. Budgeting is
         // unchanged and still happens per block, so joining can only re-seam
         // blocks applyContextBudget already kept.
-        const budgeted = applyContextBudget(blocks)
+        // The rules are instructions: they go in whole, ahead of what the budget holds.
+        const budgeted = [held.rules, ...applyContextBudget(blocks)].filter(Boolean)
         if (budgeted.length > 0) {
           const block = budgeted.join("\n\n")
           const last = output.system.length - 1
@@ -1494,11 +1495,11 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
         if (!sid) return
         void bootstrap.ensure(sid)
         const curated = sessionCurated.get(sid)
-        const budgeted = applyContextBudget([
-          await bootstrap.text(sid),
-          curated ? `${RECALLED_CONTENT_PROVENANCE}${curated}${AKM_CURATED_TAIL}` : "",
-          AKM_READONLY_HINTS_PREFIX,
-        ])
+        const held = await bootstrap.text(sid)
+        const budgeted = [
+          held.rules,
+          ...applyContextBudget([held.list, curated ? `${RECALLED_CONTENT_PROVENANCE}${curated}${AKM_CURATED_TAIL}` : "", AKM_READONLY_HINTS_PREFIX]),
+        ].filter(Boolean)
         if (budgeted.length === 0) return
         const block = budgeted.join("\n\n")
         const last = output.system.length - 1

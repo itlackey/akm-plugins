@@ -5,6 +5,7 @@ import path from "node:path"
 import { installFakeAkm, readCallLog } from "../evals/lib/fake-akm"
 import { writeBridgedAkmCli } from "../evals/lib/plugin-root"
 import { IS_WINDOWS, hostEnv, makeBinDir, sandboxPath } from "./host-runtime"
+import { BRIEF, CALLER_PROMPT, type ModelStandIn, startModelStandIn } from "./model-stand-in"
 
 // The real Claude Code and the real Codex, started offline against this checkout's plugin, with the repo's fake
 // akm on PATH: what the other hook tests emulate from the hosts' documentation and source, run by the hosts
@@ -14,6 +15,9 @@ import { IS_WINDOWS, hostEnv, makeBinDir, sandboxPath } from "./host-runtime"
 //   "Not logged in" before anything is sent anywhere.
 // - `codex exec` runs its SessionStart and UserPromptSubmit hooks before the model request, and the model
 //   provider here is a dead local port, so the request is refused on the machine.
+//
+// A subagent start needs a model that asks for one, so those tests give each host a stand-in model on this machine
+// (model-stand-in.ts) and read what the host sent it.
 //
 // The plugin carries its own akm-cli (node_modules/akm-cli, which Claude Code installs from package.json and Codex gets
 // as committed files). Here each host is given a local copy of the marketplace whose cli.js is a bridge to the fake akm
@@ -41,16 +45,21 @@ const TRUST_HASHES = {
   posix: {
     sessionStart: "sha256:6c7c4ebaa7d4f77513de3a63794d72db52f2736fed74ba481768b31b491c22a5",
     userPromptSubmit: "sha256:a76719185323239f40679d64d0ba75121428435cac1c83963c54793bb1309637",
+    subagentStart: "sha256:14affc3f76eca9cd09b52a6b69552f8faee578496f6dbebe7a0ffd311509d37f",
   },
   windows: {
     sessionStart: "sha256:e7e57212c07fed2b3a1379af5e9673427775519d8fc3a0a7956037eb63dc0e2b",
     userPromptSubmit: "sha256:c66747d1d7ca0b86602c058a8b4d7c3b765e5826295de7abb5791d993e9c9d74",
+    subagentStart: "sha256:77fbcd667184a95025263e0bb309abc82c0f37e35876d9cc66b211a8120d4996",
   },
 }
 
 const tempDirs: string[] = []
+let standIn: ModelStandIn | undefined
 
 afterEach(() => {
+  standIn?.stop()
+  standIn = undefined
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()
     if (!dir) continue
@@ -74,17 +83,37 @@ async function waitFor<T>(probe: () => T | undefined, timeoutMs: number): Promis
   }
 }
 
-/** A home, a project, a PATH holding the fake akm, and an environment that carries no host credential or setting of the machine's own. */
-function makeSandbox() {
+const RULE = "- Never force-push."
+
+/** What the stand-in model was sent for the subagent, once the host has started one. */
+function subagentRequest(model: ModelStandIn) {
+  return waitFor(() => model.requests.find((request) => request.from === "subagent"), 60_000)
+}
+
+/** The fixture bundle with one rule added, for a test that reads what a subagent is given. */
+function bundleWithRule(root: string) {
+  const stash = path.join(root, "stash")
+  cpSync(fixtureStash, stash, { recursive: true })
+  mkdirSync(path.join(stash, "rules"))
+  writeFileSync(path.join(stash, "rules/house.md"), `---\ntype: rule\ndescription: House rules.\n---\n${RULE}\n`)
+  return stash
+}
+
+/**
+ * A home, a project, a PATH holding the fake akm over `stash`, and an environment that carries no host credential or
+ * setting of the machine's own.
+ */
+function makeSandbox(stash: (root: string) => string = () => fixtureStash) {
   const root = mkdtempSync(path.join(tmpdir(), "akm-real-host-"))
   tempDirs.push(root)
+  const stashDir = stash(root)
   const home = path.join(root, "home")
   const project = path.join(root, "project")
   const xdgState = path.join(root, "xdg-state")
   const callLog = path.join(root, "akm-calls.log")
   for (const dir of [home, project, xdgState]) mkdirSync(dir, { recursive: true })
   const binDir = makeBinDir(root)
-  installFakeAkm({ binDir, callLog, assets: { stashDir: fixtureStash } })
+  installFakeAkm({ binDir, callLog, assets: { stashDir } })
   const env = (extra: Record<string, string>) =>
     hostEnv(
       {
@@ -95,7 +124,7 @@ function makeSandbox() {
         XDG_CACHE_HOME: path.join(home, ".cache"),
         PATH: sandboxPath(binDir),
         CLAUDE_PLUGIN_OPTION_AUTO_LEARNING: "0",
-        AKM_BUNDLE_DIR: fixtureStash,
+        AKM_BUNDLE_DIR: stashDir,
         ...extra,
       },
       (name) => /^(AKM_|XDG_|CLAUDE|ANTHROPIC_|CODEX_|OPENAI_|PLUGIN_)/i.test(name),
@@ -166,6 +195,35 @@ describe.skipIf(!claudeBin)("the real Claude Code", () => {
     },
     240_000,
   )
+
+  it(
+    "gives a subagent the project's rules at its start",
+    async () => {
+      const sandbox = makeSandbox(bundleWithRule)
+      const model = (standIn = startModelStandIn("anthropic"))
+      const env = sandbox.env({
+        CLAUDE_CONFIG_DIR: path.join(sandbox.root, "claude-config"),
+        DISABLE_AUTOUPDATER: "1",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        ANTHROPIC_BASE_URL: model.url,
+        ANTHROPIC_API_KEY: "stand-in-not-a-key",
+      })
+      const claude = (args: string[]) => Bun.spawn([claudeBin as string, ...args], { cwd: sandbox.project, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+      expect(await claude(["plugin", "marketplace", "add", makeMarketplace(sandbox.root, "claude")]).exited).toBe(0)
+      expect(await claude(["plugin", "install", "akm@akm-plugins"]).exited).toBe(0)
+
+      const run = claude(["-p", CALLER_PROMPT])
+      try {
+        const subagent = await subagentRequest(model)
+        expect(subagent.text).toContain(BRIEF)
+        expect(subagent.text).toContain(RULE)
+      } finally {
+        await Promise.race([run.exited, Bun.sleep(30_000)])
+        run.kill()
+      }
+    },
+    240_000,
+  )
 })
 
 type RpcClient = { request: (method: string, params: unknown) => Promise<any>; notify: (method: string) => void; close: () => void }
@@ -208,34 +266,77 @@ function startAppServer(env: Record<string, string>, cwd: string): RpcClient {
   }
 }
 
+type CodexHook = { eventName: string; key: string; trustStatus: string; currentHash: string; command: string }
+
+/** Codex with this checkout's plugin installed in the sandbox: what it lists as the plugin's hooks and skills. */
+async function installCodexPlugin(sandbox: ReturnType<typeof makeSandbox>) {
+  const codexHome = path.join(sandbox.root, "codex-home")
+  mkdirSync(codexHome, { recursive: true })
+  const env = sandbox.env({ CODEX_HOME: codexHome })
+  const codex = (args: string[]) => Bun.spawnSync([codexBin as string, ...args], { cwd: sandbox.project, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 120_000 })
+
+  const added = codex(["plugin", "marketplace", "add", makeMarketplace(sandbox.root, "codex")])
+  expect({ step: "marketplace add", exit: added.exitCode, out: added.stdout.toString() + added.stderr.toString() }).toMatchObject({ exit: 0 })
+  const installed = codex(["plugin", "add", "akm@akm-plugins"])
+  expect({ step: "plugin add", exit: installed.exitCode, out: installed.stdout.toString() + installed.stderr.toString() }).toMatchObject({ exit: 0 })
+
+  const server = startAppServer(env, sandbox.project)
+  try {
+    await server.request("initialize", { clientInfo: { name: "akm-plugins-test", version: "0.0.0" } })
+    server.notify("initialized")
+    const hooks: CodexHook[] = (await server.request("hooks/list", { cwds: [sandbox.project] })).result.data[0].hooks
+    const skills: Array<{ name: string; pluginId: string | null }> = (await server.request("skills/list", { cwds: [sandbox.project] })).result.data[0].skills
+    return { codexHome, env, hooks, skills }
+  } finally {
+    server.close()
+  }
+}
+
+/**
+ * Trust the hooks the way /hooks does, and make the model provider the one at `baseUrl`. Top-level keys go first:
+ * after a table header they would belong to that table.
+ */
+function trustHooksAndSetProvider(codexHome: string, hooks: CodexHook[], baseUrl: string) {
+  const configPath = path.join(codexHome, "config.toml")
+  const existing = readFileSync(configPath, "utf8")
+  writeFileSync(
+    configPath,
+    [
+      'model = "stand-in"',
+      'model_provider = "stand-in"',
+      "",
+      "[model_providers.stand-in]",
+      'name = "stand-in"',
+      `base_url = "${baseUrl}/v1"`,
+      'wire_api = "responses"',
+      "requires_openai_auth = false",
+      "request_max_retries = 0",
+      "stream_max_retries = 0",
+      "",
+      existing,
+    ].join("\n"),
+  )
+  for (const hook of hooks) appendFileSync(configPath, `\n[hooks.state."${hook.key}"]\ntrusted_hash = "${hook.currentHash}"\n`)
+}
+
+function codexExec(sandbox: ReturnType<typeof makeSandbox>, env: Record<string, string>, prompt: string) {
+  return Bun.spawn([codexBin as string, "exec", "--skip-git-repo-check", "--json", "-s", "danger-full-access", prompt], { cwd: sandbox.project, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+}
+
+function stopCodex(proc: { kill: () => void; pid: number }) {
+  proc.kill()
+  if (IS_WINDOWS) Bun.spawnSync(["taskkill", "/F", "/T", "/PID", String(proc.pid)], { stdout: "ignore", stderr: "ignore" })
+}
+
 describe.skipIf(!codexBin)("the real Codex", () => {
   it(
-    "installs the plugin from this checkout, lists its skills and runs both hooks, offline, with the Windows command on Windows",
+    "installs the plugin from this checkout, lists its skills and runs the session hooks, offline, with the Windows command on Windows",
     async () => {
       const sandbox = makeSandbox()
-      const codexHome = path.join(sandbox.root, "codex-home")
-      mkdirSync(codexHome, { recursive: true })
-      const env = sandbox.env({ CODEX_HOME: codexHome })
-      const codex = (args: string[]) => Bun.spawnSync([codexBin as string, ...args], { cwd: sandbox.project, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 120_000 })
+      const { codexHome, env, hooks, skills } = await installCodexPlugin(sandbox)
 
-      const added = codex(["plugin", "marketplace", "add", makeMarketplace(sandbox.root, "codex")])
-      expect({ step: "marketplace add", exit: added.exitCode, out: added.stdout.toString() + added.stderr.toString() }).toMatchObject({ exit: 0 })
-      const installed = codex(["plugin", "add", "akm@akm-plugins"])
-      expect({ step: "plugin add", exit: installed.exitCode, out: installed.stdout.toString() + installed.stderr.toString() }).toMatchObject({ exit: 0 })
-
-      // Exactly the two hooks, untrusted until reviewed, with this platform's command: Codex hashes the effective one.
-      const server = startAppServer(env, sandbox.project)
-      let hooks: Array<{ eventName: string; key: string; trustStatus: string; currentHash: string; command: string }>
-      let skills: Array<{ name: string; pluginId: string | null }>
-      try {
-        await server.request("initialize", { clientInfo: { name: "akm-plugins-test", version: "0.0.0" } })
-        server.notify("initialized")
-        hooks = (await server.request("hooks/list", { cwds: [sandbox.project] })).result.data[0].hooks
-        skills = (await server.request("skills/list", { cwds: [sandbox.project] })).result.data[0].skills
-      } finally {
-        server.close()
-      }
-      expect(hooks.map((hook) => hook.eventName).sort()).toEqual(["sessionStart", "userPromptSubmit"])
+      // Exactly the three hooks, untrusted until reviewed, with this platform's command: Codex hashes the effective one.
+      expect(hooks.map((hook) => hook.eventName).sort()).toEqual(["sessionStart", "subagentStart", "userPromptSubmit"])
       expect(hooks.every((hook) => hook.trustStatus === "untrusted")).toBe(true)
       expect(Object.fromEntries(hooks.map((hook) => [hook.eventName, hook.currentHash]))).toEqual(TRUST_HASHES[IS_WINDOWS ? "windows" : "posix"])
       for (const hook of hooks) {
@@ -248,37 +349,11 @@ describe.skipIf(!codexBin)("the real Codex", () => {
       const commandSkills = readdirSync(path.join(repoRoot, "claude/commands")).map((file) => `akm:source-command-${file.replace(/\.md$/, "")}`)
       expect(skills.filter((skill) => skill.pluginId === "akm@akm-plugins").map((skill) => skill.name).sort()).toEqual(["akm:akm", ...commandSkills].sort())
 
-      // Trust them the way /hooks does, and point the model provider at a port nothing listens on. Top-level keys
-      // go first: after a table header they would belong to that table.
-      const configPath = path.join(codexHome, "config.toml")
-      const existing = readFileSync(configPath, "utf8")
-      writeFileSync(
-        configPath,
-        [
-          'model = "dead"',
-          'model_provider = "dead"',
-          "",
-          "[model_providers.dead]",
-          'name = "dead"',
-          'base_url = "http://127.0.0.1:9/v1"',
-          'wire_api = "responses"',
-          "requires_openai_auth = false",
-          "request_max_retries = 0",
-          "stream_max_retries = 0",
-          "",
-          existing,
-        ].join("\n"),
-      )
-      for (const hook of hooks) appendFileSync(configPath, `\n[hooks.state."${hook.key}"]\ntrusted_hash = "${hook.currentHash}"\n`)
+      // The model provider is a port nothing listens on.
+      trustHooksAndSetProvider(codexHome, hooks, "http://127.0.0.1:9")
 
       const prompt = "help me plan the akm release rollout this afternoon"
-      const proc = Bun.spawn([codexBin as string, "exec", "--skip-git-repo-check", "--json", "-s", "danger-full-access", prompt], {
-        cwd: sandbox.project,
-        env,
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      })
+      const proc = codexExec(sandbox, env, prompt)
       try {
         // Both hooks fire before the model request, which then fails; newer Codex keeps retrying, so stop it once they have.
         const dataDir = path.join(codexHome, "plugins", "data", "akm-akm-plugins")
@@ -296,8 +371,27 @@ describe.skipIf(!codexBin)("the real Codex", () => {
         expect(existsSync(path.join(sandbox.xdgState, "akm-claude"))).toBe(false)
         expect(existsSync(path.join(sandbox.home, ".local/state/akm-claude"))).toBe(false)
       } finally {
-        proc.kill()
-        if (IS_WINDOWS) Bun.spawnSync(["taskkill", "/F", "/T", "/PID", String(proc.pid)], { stdout: "ignore", stderr: "ignore" })
+        stopCodex(proc)
+      }
+    },
+    300_000,
+  )
+
+  it(
+    "gives a subagent the project's rules at its start",
+    async () => {
+      const sandbox = makeSandbox(bundleWithRule)
+      const model = (standIn = startModelStandIn("responses"))
+      const { codexHome, env, hooks } = await installCodexPlugin(sandbox)
+      trustHooksAndSetProvider(codexHome, hooks, model.url)
+
+      const proc = codexExec(sandbox, env, CALLER_PROMPT)
+      try {
+        const subagent = await subagentRequest(model)
+        expect(subagent.text).toContain(BRIEF)
+        expect(subagent.text).toContain(RULE)
+      } finally {
+        stopCodex(proc)
       }
     },
     300_000,
