@@ -215,7 +215,8 @@ describe.skipIf(!claudeBin)("the real Claude Code", () => {
       expect(await claude(["plugin", "marketplace", "add", makeMarketplace(sandbox.root, "claude")]).exited).toBe(0)
       expect(await claude(["plugin", "install", "akm@akm-plugins"]).exited).toBe(0)
 
-      const run = claude(["-p", CALLER_PROMPT])
+      // Named, because newer versions start in auto mode, which has the model judge each subagent start first.
+      const run = claude(["-p", CALLER_PROMPT, "--permission-mode", "default"])
       try {
         const subagent = await subagentRequest(model)
         expect(model.requests.find((request) => request.from === "caller")?.text).toContain(RULE)
