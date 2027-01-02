@@ -315,7 +315,8 @@ describe("akm-opencode plugin", () => {
       expect(hooks["experimental.chat.system.transform"]).toBeDefined()
       expect(hooks["tool.execute.after"]).toBeDefined()
       expect(hooks["shell.env"]).toBeDefined()
-      expect(hooks["tool.execute.before"]).toBeUndefined()
+      // The one hook before a tool is for the subagent tool ("a subagent start" below).
+      expect(hooks["tool.execute.before"]).toBeDefined()
       expect(hooks["experimental.session.compacting"]).toBeUndefined()
       expect((hooks as Record<string, unknown>).stop).toBeUndefined()
     })
@@ -348,10 +349,10 @@ describe("akm-opencode plugin", () => {
       // The ledger and the learning stores, all under the plugin's state dir.
       const ledgerSize = () => ["events.jsonl", "learning-signals.jsonl", "learning-proposals.jsonl"].map((name) => sizeOf(path.join(path.dirname(eventLogPath), name))).join(",")
 
-      it("registers exactly the four read tools and only the recall hooks", async () => {
+      it("registers exactly the four read tools, the recall hooks and the subagent-start hook", async () => {
         const hooks = await AkmPlugin(createPluginInput(), { readonly: true })
         expect(Object.keys(hooks.tool!).sort()).toEqual(["akm_curate", "akm_feedback", "akm_search", "akm_show"])
-        expect(Object.keys(hooks).sort()).toEqual(["chat.message", "event", "experimental.chat.system.transform", "tool"])
+        expect(Object.keys(hooks).sort()).toEqual(["chat.message", "event", "experimental.chat.system.transform", "tool", "tool.execute.before"])
       })
 
       it("recalls and injects inline context without akm_remember, and records and spawns nothing", async () => {
@@ -978,6 +979,18 @@ describe("akm-opencode plugin", () => {
         expect(call.env.AKM_EVENT_SOURCE).toBeUndefined()
         expect(call.cwd).toBe(projectDir)
       }
+    })
+
+    it("rules longer than the context budget arrive whole, with the guidance and the list still there", async () => {
+      const long = `- ${"r".repeat(6000)}`
+      mockAkmRules.mockImplementation(async () => ({ ok: true, shape: "rules", project: { name: "acme" }, bundles: ["main"], rules: [{ ref: "rules/long", description: "Long", content: long }, { ref: "rules/r1", description: "R1", content: "- Keep changes small" }] }))
+      const hooks = await AkmPlugin(createPluginInput())
+      await hooks.event!({ event: { type: "session.created", properties: { sessionID: "boot-long" } } } as any)
+      const injected = await transform(hooks, "boot-long")
+      expect(injected).toContain(`## rules/long\n${long}\n\n## rules/r1\n- Keep changes small`)
+      expect(injected).not.toContain("[truncated for context]")
+      expect(injected).toContain("- skills/used-most — Used most")
+      expect(injected).toContain("# AKM is available in this session")
     })
 
     it("loads once per session start however many requests follow, and again after each compaction, not for a duplicate event", async () => {
@@ -1616,6 +1629,72 @@ describe("akm-opencode plugin", () => {
       expect(credited).toContain("knowledge/second")
       expect(credited).toContain("knowledge/third")
       expect(credited).not.toContain("knowledge/first")
+    })
+  })
+
+  // OpenCode 1 starts a subagent with its `task` tool; the type is its `subagent_type` field, and it takes no model.
+  describe("a subagent start", () => {
+    const BRIEF = "Review the diff of the last commit and report what is wrong."
+    const before = (hooks: any, args: Record<string, unknown>, sessionID = "sub-1", tool = "task") => {
+      const output = { args }
+      return { output, done: hooks["tool.execute.before"]!({ tool, sessionID, callID: "call-1" }, output) as Promise<void> }
+    }
+    beforeEach(() => {
+      mockAkmSearch.mockImplementation(async () => ({ results: [{ ref: "agents/reviewer", type: "agent", description: "Reviews a diff" }] }))
+      mockAkmShowUnified.mockImplementation(async (input: Record<string, unknown>) => {
+        if (input.ref !== "agents/reviewer") throw new Error(`Stash asset not found for ref: ${String(input.ref)}`)
+        return { type: "agent", ref: "agents/reviewer", prompt: "\nYou are a senior reviewer.\n", modelHint: "balanced" }
+      })
+    })
+
+    for (const mode of ["normal", "read-only"]) {
+      const plugin = () => AkmPlugin(createPluginInput(), mode === "read-only" ? { readonly: true } : undefined)
+
+      it(`${mode}: is stopped once with the bundle's matching agents, and the same brief then goes through`, async () => {
+        const hooks = await plugin()
+        const args = { description: "Review", prompt: BRIEF, subagent_type: "general" }
+
+        const stopped = await before(hooks, { ...args }).done.then(() => undefined, (error: unknown) => error)
+
+        expect(String(stopped)).toContain("- agents/reviewer: Reviews a diff")
+        expect(String(stopped)).toContain("its ref as the subagent_type")
+        const again = before(hooks, { ...args })
+        await again.done
+        expect(again.output.args).toEqual(args)
+        // Another session has not been answered.
+        expect(await before(hooks, { ...args }, "sub-2").done.then(() => "started", () => "stopped")).toBe("stopped")
+      })
+
+      it(`${mode}: that names a bundle agent becomes it, and akm is not asked about a model`, async () => {
+        const hooks = await plugin()
+        const call = before(hooks, { description: "Review", prompt: BRIEF, subagent_type: "agents/reviewer" })
+
+        await call.done
+
+        expect(call.output.args).toEqual({ description: "Review", prompt: `You are a senior reviewer.\n\n# Task\n\n${BRIEF}`, subagent_type: "general" })
+        expect(execFileCalls.map((c) => c.args[0])).toEqual(["show"])
+      })
+    }
+
+    it("a resumed task, and any other tool, are left alone", async () => {
+      const hooks = await AkmPlugin(createPluginInput())
+
+      await before(hooks, { description: "More", prompt: BRIEF, subagent_type: "general", task_id: "ses_child" }).done
+      await before(hooks, { command: "ls", prompt: BRIEF }, "sub-1", "bash").done
+
+      expect(execFileCalls.filter((c) => c.args[0] === "search" || c.args[0] === "show")).toEqual([])
+    })
+
+    it("an akm that fails lets the start go through", async () => {
+      mockAkmSearch.mockImplementation(async () => {
+        throw new Error("index is locked")
+      })
+      const hooks = await AkmPlugin(createPluginInput())
+      const call = before(hooks, { description: "Review", prompt: BRIEF, subagent_type: "general" })
+
+      await call.done
+
+      expect(call.output.args).toEqual({ description: "Review", prompt: BRIEF, subagent_type: "general" })
     })
   })
 })

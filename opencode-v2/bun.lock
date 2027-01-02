@@ -9,6 +9,7 @@
       },
       "devDependencies": {
         "@opencode/plugin": "2.1.4",
+        "@opencode/schema": "2.1.4",
         "@types/node": "^26.1.1",
         "effect": "4.0.1",
         "typescript": "^5.8.3",

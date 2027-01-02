@@ -60,6 +60,8 @@ export type FakeAkmConfig = {
   // `akm show` events recorded before the test starts. Only source "user" (the default) counts
   // for `doctor metrics assets`.
   usage?: Array<{ ref: string; project?: string; source?: string }>
+  // What `akm models --harness <name>` answers as `aliases`: alias to model, or null for an alias with none.
+  harnessAliases?: Record<string, string | null>
 }
 
 export type LoadedFakeAkm = {
@@ -222,6 +224,7 @@ export function installFakeAkm(config: FakeAkmConfig): LoadedFakeAkm {
         assets,
         projects: config.projects ?? {},
         usage: config.usage ?? [],
+        harnessAliases: config.harnessAliases ?? {},
       },
       null,
       2,
@@ -354,7 +357,8 @@ function tokens(s) {
 function rank(query, limit) {
   const q = new Set(tokens(query))
   if (q.size === 0) return []
-  const scored = idx.assets.filter((a) => inFrom(a)).map((a) => {
+  const wantedType = flagValue("--type")
+  const scored = idx.assets.filter((a) => inFrom(a) && (!wantedType || wantedType === "any" || a.type === wantedType)).map((a) => {
     const haystack = new Set([...tokens(a.description), ...a.keywords.flatMap(tokens), ...tokens(a.name)])
     let score = 0
     let matched = 0
@@ -815,10 +819,27 @@ if (verb === "show") {
         ref: asset.ref,
         origin: "bundle",
         description: asset.description,
-        ...(asset.body !== undefined ? { content: asset.body } : {}),
+        // An agent is answered as akm answers one: its text without the frontmatter as \`prompt\`, and its
+        // frontmatter \`model\` as \`modelHint\`.
+        ...(asset.body === undefined
+          ? {}
+          : asset.type === "agent"
+            ? {
+                action: "Dispatch using the prompt below verbatim. Use modelHint if present.",
+                prompt: asset.body.replace(/^---\\n[\\s\\S]*?\\n---\\n?/, ""),
+                ...(/^model: *(.+)$/m.test(asset.body) ? { modelHint: /^model: *(.+)$/m.exec(asset.body)[1].trim() } : {}),
+              }
+            : { content: asset.body }),
       }),
     )
   }
+  process.exit(0)
+}
+
+// \`models --harness <name>\`: the model each alias means on a harness, as the test configured it. akm's own three
+// aliases are always there, null where the harness has no model for one.
+if (verb === "models" && flagValue("--harness")) {
+  process.stdout.write(JSON.stringify({ ok: true, shape: "models", harness: flagValue("--harness"), platform: flagValue("--harness"), aliases: { fast: null, balanced: null, reasoning: null, ...idx.harnessAliases } }))
   process.exit(0)
 }
 

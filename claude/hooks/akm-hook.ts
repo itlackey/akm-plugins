@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
@@ -26,6 +27,7 @@ import {
 import { isNonTaskPrompt, shouldRecall, stripLeadingEnvelopes } from "../shared/recall-policy"
 import { type DoctorInfo, decodeDoctorInfo, extractHasModel, setUpAkmIfNeeded } from "../shared/akm-setup"
 import { DUPLICATE_WINDOW_MS, loadSessionBootstrap } from "../shared/session-bootstrap"
+import { type SubagentHost, decideSubagentStart } from "../shared/subagent-start"
 import { configureRedaction, redactSecrets } from "../shared/redaction"
 import { loadSettings } from "../shared/settings"
 import { extractAllRefs, extractRefsFromAkmOutput, validateRefCandidates } from "../shared/ref-extraction"
@@ -90,6 +92,7 @@ const CURATE_TIMEOUT = SETTINGS.curateTimeoutSeconds
 // starting node starting bun: the first call after boot took 2.9 s on a CI runner
 // (0.4 s after that), too close to 3 s to tell a cold start from a wedged binary.
 const VERSION_TIMEOUT_MS = process.platform === "win32" ? 10_000 : 3000
+// What the plugin adds to a context, the project's rules apart: those are instructions and are sent whole.
 const CONTEXT_BUDGET_CHARS = 4000
 // Never under Codex, whatever `plugins.autoFeedback` says: its PostToolUse gives a
 // Bash command's output but no exit status (and it has no failure event), so a
@@ -592,20 +595,11 @@ function emitHookContext(eventName: string, body: string, systemMessage?: string
   if (!body.trim() && !visible) return ""
   const payload: Record<string, unknown> = {}
   if (body.trim()) {
-    const marker = "\n\n[truncated for context]"
-    let additionalContext = body
-    if (additionalContext.length > CONTEXT_BUDGET_CHARS) {
-      additionalContext = CONTEXT_BUDGET_CHARS <= marker.length
-        ? additionalContext.slice(0, CONTEXT_BUDGET_CHARS)
-        : `${additionalContext.slice(0, CONTEXT_BUDGET_CHARS - marker.length)}${marker}`
-    }
     payload.hookSpecificOutput = {
       hookEventName: eventName,
-      additionalContext,
+      additionalContext: body,
     }
   }
-  // CONTEXT_BUDGET_CHARS is a model-context budget and deliberately does not
-  // apply here: the user-visible message is a single sentence by construction.
   if (visible) payload.systemMessage = visible
   return JSON.stringify(payload)
 }
@@ -821,24 +815,78 @@ function postToolBatch(): string {
   return ""
 }
 
-function subagentStart(): string {
+/**
+ * A subagent starts with none of what SessionStart gave the session, so it is given the project's
+ * rules here. Claude Code sends the agent's id and type, not its task.
+ */
+async function subagentStart(): Promise<string> {
   const rawInput = readStdin()
   const sid = extractSessionId(rawInput)
-  const parsed = safeJsonParse<Record<string, unknown>>(rawInput) ?? {}
-  const role = typeof parsed.agent === "string" ? parsed.agent : typeof parsed.role === "string" ? parsed.role : "subagent"
-  const task = sanitize(flattenText(parsed.task) || flattenText(parsed.prompt) || "")
+  const agentType = safeJsonParse<{ agent_type?: unknown }>(rawInput)?.agent_type
   writeMemoryEvent({
     event: "subagent_started",
     sessionId: sid || undefined,
     scope: buildScope(sid),
-    input: { role, taskPreview: task.slice(0, 280) },
+    input: { agentType: typeof agentType === "string" ? agentType : "" },
     outcome: { status: "ok" },
   })
-  const contextParts = [
-    `# AKM subagent context\nRole: ${role}`,
-    task ? `Task: ${task}` : "",
-  ].filter(Boolean)
-  return contextParts.length > 0 ? emitHookContext("SubagentStart", contextParts.join("\n\n")) : ""
+  const { rules } = await loadSessionBootstrap((args) => akmRunAsync(args), { budgetChars: 0 })
+  return emitHookContext("SubagentStart", rules)
+}
+
+/** The briefs of `sid` whose start was already stopped once: one marker each, since every hook run is a new process. */
+function answeredBriefs(sid: string): SubagentHost["answered"] {
+  const marker = (brief: string) => path.join(SUBAGENT_BRIEFS_DIR, createHash("sha256").update(`${sid}\0${brief}`).digest("hex"))
+  return {
+    has: (brief) => existsSync(marker(brief)),
+    add: (brief) => {
+      sweepMarkers(SUBAGENT_BRIEFS_DIR, Date.now())
+      writeFileSync(marker(brief), "", { mode: 0o600 })
+    },
+  }
+}
+
+/**
+ * Before the subagent tool runs (Claude Code `Agent`, Codex `spawn_agent`): see ../shared/subagent-start.ts.
+ * The start is stopped only by a deny, which grants nothing. A call changed into a bundle agent carries no
+ * permission decision on Claude Code; Codex takes a changed call only in its `allow` form, which its
+ * documentation gives as the way to rewrite a call (approval prompts are its PermissionRequest event).
+ */
+async function subagentTool(): Promise<string> {
+  const rawInput = readStdin()
+  const input = safeJsonParse<{ tool_input?: unknown }>(rawInput)?.tool_input
+  if (!input || typeof input !== "object") return ""
+  const call = input as Record<string, unknown>
+  const codex = HARNESS === "codex"
+  const typeField = codex ? "agent_type" : "subagent_type"
+  const briefField = codex ? "message" : "prompt"
+  const text = (value: unknown) => (typeof value === "string" ? value : "")
+  const decision = await decideSubagentStart(
+    (args) => akmRunAsync(args),
+    { type: text(call[typeField]), brief: text(call[briefField]), model: text(call.model) },
+    { harness: codex ? "codex" : "claude", typeField, answered: answeredBriefs(extractSessionId(rawInput)) },
+  )
+  switch (decision.kind) {
+    case "proceed":
+      return ""
+    case "stop":
+      return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.reason } })
+    case "agent": {
+      const { [typeField]: _named, ...rest } = call
+      const updatedInput = {
+        ...rest,
+        // Each program's generic worker: Claude Code's by name, Codex's by naming none.
+        ...(codex ? {} : { subagent_type: "general-purpose" }),
+        [briefField]: decision.brief,
+        ...(decision.model === null ? {} : { model: decision.model }),
+      }
+      return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", ...(codex ? { permissionDecision: "allow" } : {}), updatedInput } })
+    }
+    default: {
+      const unhandled: never = decision
+      return unhandled
+    }
+  }
 }
 
 function taskCreated(): string {
@@ -1493,7 +1541,7 @@ function curatePrompt(): string {
   })
   if (!curated.trim()) return ""
     // The curated results go into the model's context DIRECTLY, trimmed to
-    // CONTEXT_BUDGET_CHARS by emitHookContext.
+    // CONTEXT_BUDGET_CHARS below.
     //
     // This used to inject a one-line pointer at the file below instead, to
     // keep the per-turn budget spend near zero. That trade does not pay:
@@ -1514,10 +1562,23 @@ function curatePrompt(): string {
     // tagRecalledContent carries the provenance banner marking this as
     // RECALLED DATA rather than instructions — it must travel with the content
     // into context, not stay behind in the file.
-    return emitHookContext("UserPromptSubmit", `${tagged}\n\n${CURATED_CONTEXT_TAIL}`)
+    const context = `${tagged}\n\n${CURATED_CONTEXT_TAIL}`
+    const marker = "\n\n[truncated for context]"
+    return emitHookContext("UserPromptSubmit", context.length > CONTEXT_BUDGET_CHARS ? `${context.slice(0, CONTEXT_BUDGET_CHARS - marker.length)}${marker}` : context)
 }
 
 const BOOTSTRAP_DIR = path.join(STATE_DIR, "bootstrap")
+const SUBAGENT_BRIEFS_DIR = path.join(STATE_DIR, "subagent-briefs")
+
+/** Makes `dir`, a directory of empty marker files, and removes the markers in it that are over an hour old. */
+function sweepMarkers(dir: string, now: number) {
+  mkdirSync(dir, { recursive: true })
+  for (const name of readdirSync(dir)) {
+    try {
+      if (now - statSync(path.join(dir, name)).mtimeMs > 60 * 60 * 1000) rmSync(path.join(dir, name), { force: true })
+    } catch {}
+  }
+}
 
 /** The rendered curation with as many whole hits as fit in `room` characters; "" when not even one does. */
 function fitCurated(curated: string, room: number): string {
@@ -1549,13 +1610,8 @@ function bootstrapDue(sid: string, source: string): boolean {
   if (!sid) return true
   const marker = path.join(BOOTSTRAP_DIR, `${sid}.${source || "startup"}`)
   try {
-    mkdirSync(BOOTSTRAP_DIR, { recursive: true })
     const now = Date.now()
-    for (const name of readdirSync(BOOTSTRAP_DIR)) {
-      try {
-        if (now - statSync(path.join(BOOTSTRAP_DIR, name)).mtimeMs > 60 * 60 * 1000) rmSync(path.join(BOOTSTRAP_DIR, name), { force: true })
-      } catch {}
-    }
+    sweepMarkers(BOOTSTRAP_DIR, now)
     try {
       writeFileSync(marker, "", { flag: "wx", mode: 0o600 })
       return true
@@ -1675,20 +1731,24 @@ async function sessionStart(): Promise<string> {
   let body = `${SESSION_START_HEADER}\n\nIn this session \`akm\` means \`bun "${BUNDLED_AKM_CLI}"\`: run every akm command above, and any akm hint in tool output, that way. Do not use any other \`akm\`.`
   if (sessionWarnings.length > 0) body = `${body}\n\n${sessionWarnings.join("\n")}`
   if (pendingSummary) body = `${body}\n\n${pendingSummary}`
-  // Whole blocks only: the context is cut at the budget, and a cut lands mid-block (a half
-  // provenance banner, a clipped note). So the rules and list get what the footer leaves, and the
-  // curated block is added only with as many whole hits as then fit.
+  // Whole blocks only: nothing here is cut mid-block (a half provenance banner, a clipped note). The
+  // rules go in whole, outside the budget. The list and the curated block share what the budget
+  // leaves after the footer, the curated block with as many whole hits as fit.
   const footerRoom = SESSION_START_FOOTER.length + 2
+  let rulesSize = 0
+  const room = () => CONTEXT_BUDGET_CHARS + rulesSize - body.length - footerRoom
   if (bootstrapWanted) {
-    const bootstrap = await loadSessionBootstrap((args) => akmRunAsync(args), {
-      budgetChars: CONTEXT_BUDGET_CHARS - body.length - 2 - footerRoom,
-    })
-    if (bootstrap) body = `${body}\n\n${bootstrap}`
+    const bootstrap = await loadSessionBootstrap((args) => akmRunAsync(args), { budgetChars: room() - 2 })
+    if (bootstrap.rules) {
+      body = `${body}\n\n${bootstrap.rules}`
+      rulesSize = bootstrap.rules.length + 2
+    }
+    if (bootstrap.list) body = `${body}\n\n${bootstrap.list}`
   }
   // Same reasoning as the UserPromptSubmit path: inject the curation, do not
   // point at it. The file remains the untruncated copy.
   const curatedBlock = curatedTrimmed
-    ? fitCurated(curatedTrimmed, CONTEXT_BUDGET_CHARS - body.length - footerRoom - 4 - tagRecalledContent("").length - CURATED_CONTEXT_TAIL.length)
+    ? fitCurated(curatedTrimmed, room() - 4 - tagRecalledContent("").length - CURATED_CONTEXT_TAIL.length)
     : ""
   if (curatedBlock) body = `${body}\n\n${tagRecalledContent(curatedBlock)}\n\n${CURATED_CONTEXT_TAIL}`
   body = `${body}\n\n${SESSION_START_FOOTER}`
@@ -1828,7 +1888,9 @@ async function main(): Promise<string> {
     case "post-tool-batch":
       return postToolBatch()
     case "subagent-start":
-      return subagentStart()
+      return await subagentStart()
+    case "subagent-tool":
+      return await subagentTool()
     case "task-created":
       return taskCreated()
     case "task-completed":

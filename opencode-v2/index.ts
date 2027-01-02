@@ -9,6 +9,7 @@
 // captured from the plugin's own fiber context, i.e. the host's logger. Nothing
 // here writes to the console, stdout or stderr.
 import { Plugin } from "@opencode/plugin/effect"
+import { Tool } from "@opencode/schema/tool"
 import { Effect, Stream } from "effect"
 import { realpathSync } from "node:fs"
 import path from "node:path"
@@ -131,6 +132,26 @@ const plugin = Plugin.define({
 
       // Read-only mode registers neither the auto-feedback tracking nor the shell hook.
       // The tool-ref tracking records in the background, so it follows `learning`.
+      if (automatic.recall) {
+        // The `subagent` tool starts a subagent; with a `sessionID` it is a follow-up to one that is running.
+        yield* ctx.tool.hook("execute.before", (input) =>
+          Effect.gen(function* () {
+            if (input.tool !== "subagent" || !input.input || typeof input.input !== "object") return
+            const call = input.input as Record<string, unknown>
+            if (call.sessionID !== undefined) return
+            const text = (value: unknown) => (typeof value === "string" ? value : "")
+            const decision = yield* Effect.promise(() =>
+              core.onSubagentTool(String(input.sessionID), { type: text(call.agent), brief: text(call.prompt), model: text(call.model) }),
+            )
+            // The message is the tool's error, which the calling agent reads.
+            if (decision.kind === "stop") return yield* Effect.fail(new Tool.Error({ message: decision.reason }))
+            if (decision.kind === "agent") {
+              input.input = { ...call, agent: "general", prompt: decision.brief, ...(decision.model === null ? {} : { model: decision.model }) }
+            }
+          }),
+        )
+      }
+
       if (!mode.readonly && automatic.learning) {
         // Tool post-processing, for every tool: note the akm refs it touched (what a later
         // "thanks, that worked" credits) and record the plugin's own tools' results.

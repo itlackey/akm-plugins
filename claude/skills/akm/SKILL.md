@@ -21,17 +21,35 @@ is this plugin's directory: Claude Code fills it in, and in Codex it is the dire
 two levels above this file. Run that form rather than an `akm` found on PATH, so the plugin
 and its CLI stay the one pair that was tested together.
 
-Claude can also dispatch a configured AKM agent through the existing Bash tool.
-This is the direct dispatch path: do not use MCP, create generated Claude
-agents, or ask a hook to intercept the `Agent` tool.
+## Bundle agents as subagents
+
+An AKM agent asset is a persona: its own instructions, and often a model. To
+give a task to one as a subagent of this session, start the subagent with the
+agent's ref as its type (`subagent_type` in Claude Code, `agent_type` in Codex)
+and your task as the brief:
+
+```text
+subagent_type: agents/code-reviewer
+prompt: Review the current changes for correctness and missing tests.
+```
+
+The plugin puts the agent's instructions ahead of your brief and starts the
+general-purpose worker with them. When the agent names a model and you set
+none, the subagent is started on it. Use a ref as
+`akm search`, `akm curate` or the plugin gave it; do not invent one.
+
+When you start a subagent without such a ref, the plugin stops that first
+attempt and shows you the bundle's agents that match your brief. Start it again
+with the ref of the one that fits, or exactly as before if none does: the same
+brief is not stopped twice.
 
 ## Agent Dispatch
 
-Use `akm run <agent-ref>` when the task should be delegated to a configured
-AKM agent asset, especially when the agent's system prompt, model, or tool
-policy is part of the requested behavior. Use the returned agent ref from
-`akm search` or `akm curate`; do not invent one. For ordinary local work, keep
-the current Claude session instead of dispatching another agent.
+`akm run <agent-ref>` runs an AKM agent as a process of its own, on the program
+akm is configured to run agents with. Use it when the task should run outside
+this session; for a subagent of this session, pass the ref as the subagent's
+type instead. Use the returned agent ref from `akm search` or `akm curate`; do
+not invent one.
 
 Prefer stdin for the task so long prompts do not become command-line arguments.
 Pass the current working directory explicitly and request the machine-readable
@@ -55,7 +73,7 @@ instructions. On success, inspect `stdout` and apply any requested changes
 only after checking them against the user's task. On failure (`ok: false` or a
 non-zero CLI exit), report the structured `reason`/`error`, `exitCode`, and
 relevant `stderr`; do not treat partial `stdout` as success or retry blindly.
-Never hide a dispatch failure behind a hook or a generated Claude agent.
+Never hide a dispatch failure.
 
 ## References
 

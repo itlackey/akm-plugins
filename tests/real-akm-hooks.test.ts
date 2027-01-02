@@ -138,6 +138,92 @@ describe.skipIf(!installed && !process.env.CI)("the prompt hooks against the pin
     }, TIMEOUT_MS)
   }
 
+  // The hook on each program's subagent tool, with the bundle's own agents (evals/fixtures/stash/agents).
+  const BRIEF = "Review the pull request diff and give structured review feedback."
+  const REVIEWER_TEXT = "You are a senior reviewer. Walk the diff and report blocking issues, suggestions, and nits separately."
+  const asReviewer = `${REVIEWER_TEXT}\n\n# Task\n\n${BRIEF}`
+
+  function claudeSubagentTool(sessionId: string, toolInput: Record<string, unknown>) {
+    const manifest = JSON.parse(readFileSync(path.join(pluginRoot, ".claude-plugin/plugin.json"), "utf8"))
+    const group = (manifest.hooks.PreToolUse as Array<{ matcher?: string; hooks: ClaudeHandler[] }>).find((entry) => entry.matcher === "Agent")
+    if (!group) throw new Error("no PreToolUse hook on the Agent tool")
+    const result = runClaudeHandler(group.hooks[0], {
+      pluginRoot,
+      cwd: project,
+      env: env({ CLAUDE_PLUGIN_DATA: path.join(root, "data") }),
+      stdin: stdin({ session_id: sessionId, cwd: project, hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: toolInput }),
+    })
+    expect(result.exitCode).toBe(0)
+    return result.stdout.trim() ? JSON.parse(result.stdout).hookSpecificOutput : undefined
+  }
+
+  function codexSubagentTool(sessionId: string, toolInput: Record<string, unknown>) {
+    const manifest = JSON.parse(readFileSync(path.join(pluginRoot, ".codex-plugin/plugin.json"), "utf8"))
+    const group = (manifest.hooks.hooks.PreToolUse as Array<{ matcher?: string; hooks: CodexHandler[] }>).find((entry) => entry.matcher === "spawn_agent")
+    if (!group) throw new Error("no PreToolUse hook on spawn_agent")
+    const pluginData = path.join(root, "data")
+    const command = substituteCodexPlaceholders(codexEffectiveCommand(group.hooks[0]), { pluginRoot, pluginData })
+    const result = codexShells()[0].run(command, {
+      cwd: project,
+      env: env({ PLUGIN_ROOT: pluginRoot, PLUGIN_DATA: pluginData, CLAUDE_PLUGIN_ROOT: pluginRoot, CLAUDE_PLUGIN_DATA: pluginData }),
+      stdin: stdin({ session_id: sessionId, transcript_path: null, cwd: project, hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_input: toolInput }),
+    })
+    expect(result.exitCode).toBe(0)
+    return result.stdout.trim() ? JSON.parse(result.stdout).hookSpecificOutput : undefined
+  }
+
+  test("Claude Code: a first subagent start is stopped with the bundle's matching agents, and the same brief again goes through", () => {
+    const input = { description: "Review the PR", subagent_type: "general-purpose", prompt: BRIEF }
+
+    const first = claudeSubagentTool("subagent-claude-1", input)
+
+    expect(first.permissionDecision).toBe("deny")
+    expect(first.permissionDecisionReason).toContain("- agents/reviewer: Pull-request reviewer subagent. Reads a diff and produces structured review feedback.")
+    expect(first.permissionDecisionReason).toContain("its ref as the subagent_type")
+    expect(first.updatedInput).toBeUndefined()
+    expect(claudeSubagentTool("subagent-claude-1", input)).toBeUndefined()
+    // Another session has not been answered.
+    expect(claudeSubagentTool("subagent-claude-2", input).permissionDecision).toBe("deny")
+  }, TIMEOUT_MS)
+
+  test("Claude Code: a start that names a bundle agent becomes it, and the hook decides no permission", () => {
+    const output = claudeSubagentTool("subagent-claude-3", { description: "Review the PR", subagent_type: "agents/reviewer", prompt: BRIEF, run_in_background: true })
+
+    expect(output).toEqual({
+      hookEventName: "PreToolUse",
+      updatedInput: { description: "Review the PR", subagent_type: "general-purpose", prompt: asReviewer, run_in_background: true },
+    })
+  }, TIMEOUT_MS)
+
+  test("Claude Code: a brief that starts with a list item is searched as text", () => {
+    const output = claudeSubagentTool("subagent-claude-4", { description: "Review", prompt: `- ${BRIEF}` })
+
+    expect(output.permissionDecisionReason).toContain("- agents/reviewer:")
+  }, TIMEOUT_MS)
+
+  test("Claude Code: a type that is not a bundle agent is left as the caller named it", () => {
+    const input = { description: "Find the config", subagent_type: "Explore", prompt: BRIEF }
+
+    // Stopped once like any other start, then started as the caller named it: the hook changes nothing.
+    expect(claudeSubagentTool("subagent-claude-5", input).permissionDecision).toBe("deny")
+    expect(claudeSubagentTool("subagent-claude-5", input)).toBeUndefined()
+  }, TIMEOUT_MS)
+
+  test("Codex: a first subagent start is stopped with the matches, and one that names a bundle agent becomes it", () => {
+    const first = codexSubagentTool("subagent-codex-1", { message: BRIEF })
+
+    expect(first.permissionDecision).toBe("deny")
+    expect(first.permissionDecisionReason).toContain("- agents/reviewer:")
+    expect(first.permissionDecisionReason).toContain("its ref as the agent_type")
+    expect(codexSubagentTool("subagent-codex-1", { message: BRIEF })).toBeUndefined()
+    // Codex takes a changed call only in this form; the type is dropped, so its default worker runs.
+    expect(codexSubagentTool("subagent-codex-1", { message: BRIEF, agent_type: "agents/reviewer", fork_context: false })).toEqual({
+      hookEventName: "PreToolUse",
+      permissionDecision: "allow",
+      updatedInput: { message: asReviewer, fork_context: false },
+    })
+  }, TIMEOUT_MS)
+
   test("Claude Code's SessionStart hook curates from a working directory whose README starts with a list item", () => {
     const manifest = JSON.parse(readFileSync(path.join(pluginRoot, ".claude-plugin/plugin.json"), "utf8"))
     const handler = manifest.hooks.SessionStart[0].hooks[0] as ClaudeHandler

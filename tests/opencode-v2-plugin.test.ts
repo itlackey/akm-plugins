@@ -582,7 +582,8 @@ describe("akm-opencode-v2 plugin", () => {
       host = await startPlugin(project, { readonly: true })
       expect([...host.tools.keys()].sort()).toEqual(["akm_curate", "akm_feedback", "akm_search", "akm_show"])
       expect(host.logs.some((line) => line.level === "Warn")).toBe(false)
-      expect(host.toolHooks.size).toBe(0)
+      // The hook before the subagent tool stays: it reads akm. The one after a tool, which tracks, is not there.
+      expect([...host.toolHooks.keys()]).toEqual(["execute.before"])
       expect(host.shellHooks.size).toBe(0)
     })
 
@@ -870,19 +871,24 @@ describe("akm-opencode-v2 plugin", () => {
       await settle(300)
       await host.runPrompt("ses_m", PROMPT)
       const text = await request("ses_m")
-      expect(text).toContain("## rules/m0")
+      // Every rule whole: rule text is outside the 4000-character budget the other blocks share.
+      for (let n = 0; n < 8; n++) expect(text).toContain(`## rules/m${n}\n- ${"z".repeat(400)}`)
       expect(text).toContain("knowledge/k4")
       expect(text).toContain("An asset that simply didn't fit your task is not negative feedback") // the curated tip, whole
       expect(text).toContain("AKM is available in this session") // the guidance
       expect(text).not.toContain("[truncated for context]")
     })
 
-    it("a child session gets no sections of its own", async () => {
+    // OpenCode starts a subagent's session with a fresh context and runs the context hook for it.
+    it("a subagent's child session gets the project's rules whole, and no list of its own", async () => {
       withBootstrap()
       host = await startPlugin(project)
       await host.emit({ type: "session.created", data: { sessionID: "ses_kid", parentID: "ses_b" }, location: { directory: project } })
       await settle(100)
-      expect(await request("ses_kid")).not.toContain("# AKM rules")
+      const text = await request("ses_kid")
+      expect(text).toContain("## rules/acme\n- Acme: never force push")
+      expect(text).toContain("## rules/shared\n- Prefer small commits")
+      expect(text).not.toContain("# AKM assets used most here")
       expect(listings()).toBe(0)
     })
 
@@ -1071,12 +1077,12 @@ console.log(JSON.stringify({ hits: [] }))`,
       }
     })
 
-    it("recall: false keeps the tool-result hook; learning: false registers no tool hook", async () => {
+    it("recall: false keeps the tool-result hook alone; learning: false keeps the subagent-start hook alone", async () => {
       host = await startPlugin(project, { recall: false })
       expect([...host.toolHooks.keys()]).toEqual(["execute.after"])
       await host.unload()
       host = await startPlugin(project, { learning: false })
-      expect(host.toolHooks.size).toBe(0)
+      expect([...host.toolHooks.keys()]).toEqual(["execute.before"])
     })
 
     it("a non-boolean value is warned about once and leaves that switch on", async () => {
@@ -1092,4 +1098,76 @@ console.log(JSON.stringify({ hits: [] }))`,
     })
   })
 
+})
+
+// OpenCode 2 starts a subagent with its `subagent` tool; the type is its `agent` field.
+describe("a subagent start", () => {
+  const BRIEF = "Review the diff of the last commit and report what is wrong."
+  const reviewer = {
+    ref: "agents/reviewer",
+    type: "agent",
+    name: "reviewer",
+    description: "Reviews a diff and reports findings",
+    keywords: ["review", "diff", "commit"],
+    body: "---\ndescription: Reviews a diff and reports findings\nmodel: balanced\n---\nYou are a senior reviewer.\n",
+  }
+  const call = (input: Record<string, unknown>, sessionID = "ses_a") => ({ tool: "subagent", sessionID, agent: "build", messageID: "msg_1", id: "call_1", input })
+
+  async function start(extra: Partial<FakeAkmConfig> = {}, options?: unknown) {
+    fake = freshFakeAkm({ assets: [...assets, reviewer], ...extra })
+    process.env.AKM_OPENCODE_CLI = fake.akmPath
+    host = await startPlugin(project, options)
+    return host
+  }
+
+  it("is stopped once with the bundle's matching agents, and the same brief then goes through", async () => {
+    const h = await start()
+    const input = call({ agent: "general", description: "Review", prompt: BRIEF })
+
+    const stopped = await h.runToolHook("execute.before", input).then(() => undefined, (error: unknown) => error)
+
+    expect(String(stopped)).toContain("- agents/reviewer: Reviews a diff and reports findings")
+    expect(String(stopped)).toContain("its ref as the agent")
+    await h.runToolHook("execute.before", input)
+    expect(input.input).toEqual({ agent: "general", description: "Review", prompt: BRIEF })
+    // Another session has not been answered.
+    expect(await h.runToolHook("execute.before", call({ agent: "general", description: "Review", prompt: BRIEF }, "ses_b")).then(() => "started", () => "stopped")).toBe("stopped")
+  })
+
+  it("that names a bundle agent becomes it, on the model its alias means on OpenCode", async () => {
+    const h = await start({ harnessAliases: { fast: "lab/small", balanced: "lab/medium" } })
+    const input = call({ agent: "agents/reviewer", description: "Review", prompt: BRIEF })
+
+    await h.runToolHook("execute.before", input)
+
+    expect(input.input).toEqual({ agent: "general", description: "Review", prompt: `You are a senior reviewer.\n\n# Task\n\n${BRIEF}`, model: "lab/medium" })
+    expect(fake.calls().filter((argv) => argv[0] === "models")).toEqual([["models", "--harness", "opencode", "--format", "json", "-q"]])
+  })
+
+  it("a follow-up to a running subagent, and any other tool, are left alone", async () => {
+    const h = await start()
+    const followUp = call({ agent: "general", description: "More", prompt: BRIEF, sessionID: "ses_child" })
+    const other = { ...call({ prompt: BRIEF }), tool: "shell" }
+
+    await h.runToolHook("execute.before", followUp)
+    await h.runToolHook("execute.before", other)
+
+    expect(fake.calls().filter((argv) => argv[0] === "search" || argv[0] === "show")).toEqual([])
+  })
+
+  it("an akm that cannot be asked lets the start go through", async () => {
+    const h = await start()
+    process.env.AKM_OPENCODE_CLI = path.join(root, "no-such-akm")
+    const input = call({ agent: "general", description: "Review", prompt: BRIEF })
+
+    await h.runToolHook("execute.before", input)
+
+    expect(input.input).toEqual({ agent: "general", description: "Review", prompt: BRIEF })
+  })
+
+  it("is not looked at when automatic recall is off", async () => {
+    const h = await start({}, { recall: false })
+
+    expect(h.toolHooks.has("execute.before")).toBe(false)
+  })
 })

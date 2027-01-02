@@ -500,6 +500,37 @@ describe("fake-akm envelope contract", () => {
     }
   }, REAL_AKM_TIMEOUT_MS)
 
+  // What the subagent-start hook reads (claude/shared/subagent-start.ts): `search --type agent` answers agents
+  // only, and `show` answers an agent as its text without the frontmatter (`prompt`) and its `model` (`modelHint`),
+  // where every other asset has `content`.
+  test.skipIf(!akmAvailable)("an agent is found by type and shown as a prompt with its model, like real akm", () => {
+    const AGENT = "---\ndescription: Reviews a diff and reports findings\nmodel: balanced\n---\nYou are a senior reviewer.\n"
+    const real = makeRealEnv()
+    const fake = makeFakeEnv([
+      { ref: "agents/reviewer", type: "agent", name: "reviewer", description: "Reviews a diff and reports findings", keywords: ["review", "diff"], body: AGENT },
+      { ref: "knowledge/review-guide", type: "knowledge", name: "review-guide", description: "How to review a diff", keywords: ["review", "diff"], body: "# Review a diff\n" },
+    ])
+    try {
+      for (const [file, body] of [["agents/reviewer.md", AGENT], ["knowledge/review-guide.md", "---\ndescription: How to review a diff\n---\n# Review a diff\n"]] as const) {
+        mkdirSync(path.dirname(path.join(real.AKM_BUNDLE_DIR, file)), { recursive: true })
+        writeFileSync(path.join(real.AKM_BUNDLE_DIR, file), body)
+      }
+      runReal(real, ["--format", "json", "-q", "index"])
+
+      const searchArgs = ["search", "--type", "agent", "--limit", "3", "--detail", "agent", "--format", "json", "-q", "--", "review a diff"]
+      const showArgs = ["show", "--format", "json", "-q", "--", "agents/reviewer"]
+      for (const run of [(args: string[]) => runReal(real, args), (args: string[]) => runFake(fake.akmPath, args)]) {
+        const found = akmResultList(run(searchArgs)) as Array<{ ref?: unknown; type?: unknown; description?: unknown }>
+        expect(found.map((hit) => [hit.ref, hit.type, hit.description])).toEqual([["agents/reviewer", "agent", "Reviews a diff and reports findings"]])
+        const shown = run(showArgs) as { type?: unknown; prompt?: string; modelHint?: unknown; content?: unknown }
+        expect([shown.type, shown.prompt?.trim(), shown.modelHint, shown.content]).toEqual(["agent", "You are a senior reviewer.", "balanced", undefined])
+      }
+    } finally {
+      cleanup(real)
+      cleanup(fake)
+    }
+  }, REAL_AKM_TIMEOUT_MS)
+
   test.skipIf(!akmAvailable)("proposal list envelope matches real akm", () => {
     const real = makeRealEnv()
     const fake = makeFakeEnv()
@@ -731,6 +762,29 @@ describe("session bootstrap calls match the real akm", () => {
       }
     } finally {
       cleanup(real)
+    }
+  }, REAL_AKM_TIMEOUT_MS)
+})
+
+// `akm models --harness <name>`: the model each alias means on a harness, which the subagent-start hook reads for
+// an agent that names a model. A real akm without the flag skips this until the pin moves past it.
+const supportsHarnessModels = akmAvailable && realHelp("models").includes("--harness")
+
+describe("the subagent-start hook's model call matches the real akm", () => {
+  test.skipIf(!supportsHarnessModels)("models --harness answers the aliases of a harness like real akm", () => {
+    const real = makeRealEnv()
+    const fake = makeFakeEnv()
+    try {
+      const args = ["models", "--harness", "claude", "--format", "json", "-q"]
+      const realEnvelope = runReal(real, args) as { harness?: unknown; aliases?: Record<string, unknown> }
+      const fakeEnvelope = runFake(fake.akmPath, args) as { harness?: unknown; aliases?: Record<string, unknown> }
+      expect(fakeEnvelope.harness).toBe(realEnvelope.harness)
+      expect(typeof fakeEnvelope.aliases).toBe(typeof realEnvelope.aliases)
+      // Each alias is a model name, or null where the harness picks its own.
+      for (const model of Object.values(realEnvelope.aliases ?? {})) expect(model === null || typeof model === "string").toBe(true)
+    } finally {
+      cleanup(real)
+      cleanup(fake)
     }
   }, REAL_AKM_TIMEOUT_MS)
 })

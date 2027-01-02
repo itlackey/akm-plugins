@@ -144,16 +144,16 @@ export const AKM_READONLY_HINTS_PREFIX = [
 export const AKM_CURATED_TAIL = "\n\nTip: call `akm_show <ref>` to fetch full content. Only if an asset is wrong or stale, call `akm_feedback <ref> negative` with a note saying <what is wrong and what it should say>: that lowers its ranking. To correct a fact you have verified, also pass `replace`, `with` and `source`. Use `positive` when it helped. An asset that simply didn't fit your task is not negative feedback: record nothing."
 const AKM_CONTEXT_TRUNCATED_MARKER = "\n\n[truncated for context]"
 
-/** The most characters the plugin injects as context. */
+/** The most characters the plugin injects as context, the project's rules apart. */
 export const CONTEXT_BUDGET_CHARS = 4000
 
 /** Room kept for the pending-proposal block that ride after the guidance. */
 const AKM_NOTE_BLOCKS_RESERVE = 600
 
 /**
- * What the session bootstrap may use of the context budget: what is left after the plugin's own
+ * What the most-used list may use of the context budget: what is left after the plugin's own
  * guidance, the note blocks, and the curated block (`curatedChars`: its pointer or its banner,
- * hits and tip), which ride beside it. Rules come first within it.
+ * hits and tip), which ride beside it. Rule text is outside the budget: every rule is sent whole.
  */
 export function bootstrapBudgetChars(curatedChars: number): number {
   return Math.max(0, CONTEXT_BUDGET_CHARS - AKM_HINTS_PREFIX.length - AKM_NOTE_BLOCKS_RESERVE - curatedChars)

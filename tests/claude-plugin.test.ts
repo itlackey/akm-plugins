@@ -239,7 +239,11 @@ describe("Claude plugin metadata", () => {
     // handler wrote a `tool_ref_observed` event that the PostToolUse handler
     // already writes with strictly more fields, so they cost five extra hook
     // processes per tool call and recorded nothing new.
-    expect(plugin.hooks.PreToolUse).toBeUndefined()
+    //
+    // The one pre-tool hook is on the subagent tool: it gives the caller the bundle's matching
+    // agents and turns a ref it names into that agent.
+    expect(plugin.hooks.PreToolUse.map((group: { matcher?: string }) => group.matcher)).toEqual(["Agent"])
+    expect(plugin.hooks.PreToolUse[0].hooks.map(invocation)).toEqual([expect.stringContaining("subagent-tool")])
 
     // PostToolUse runs both post-tool and auto-feedback
     const postToolCommands = plugin.hooks.PostToolUse[0].hooks.map(invocation)
@@ -341,9 +345,13 @@ describe("Claude plugin metadata", () => {
     expect(skill).toContain('--cwd "$PWD"')
     expect(skill).toContain("--format json -q")
     expect(skill).toContain("ok: false")
-    expect(skill).toContain("do not use MCP")
-    expect(skill).toContain("generated Claude")
-    expect(skill).toContain("the `Agent` tool")
+  })
+
+  it("tells the agent how to start a bundle agent as a subagent, and what a stopped first attempt means", () => {
+    const skill = readFileSync(akmSkillPath, "utf8")
+    expect(skill).toContain("agent's ref as its type (`subagent_type` in Claude Code, `agent_type` in Codex)")
+    expect(skill).toContain("subagent_type: agents/code-reviewer")
+    expect(skill).toContain("the same\nbrief is not stopped twice")
   })
 
   it("tells agents to attach an exact, verified fix to negative feedback, and not that improve proposes one", () => {
@@ -850,71 +858,6 @@ exit 0
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toContain("akm_tool_failed\tBash\tworkflows/release\tCommand exited with non-zero status code 1")
     expect(existsSync(callLog) ? readFileSync(callLog, "utf8") : "").not.toContain("feedback")
-  })
-
-  describe("Agent-tool model remap was deleted (release blocker #5)", () => {
-    // The Agent-tool PreToolUse handler used to rewrite `tool_input.model`
-    // (floors unknown aliases to `sonnet`, coupled with `permissionDecision:
-    // "allow"` which silently bypassed user-configured `ask` rules). It was
-    // deleted outright rather than fixed — see release-0.9.0-plugin-review.md
-    // §2 and §8 item 5. These tests pin the deletion: the hook must never
-    // touch Agent tool_input or emit a permissionDecision for it, and the
-    // `pre-tool-agent` subcommand (its only entry point) must no longer
-    // exist as a live dispatch case.
-  function runPreToolAgent(model: string | null, options?: { env?: Record<string, string> }) {
-    const stateDir = makeTempDir()
-    const payload: Record<string, unknown> = { tool_input: model === null ? {} : { model } }
-    return runHook(["pre-tool-agent"], {
-        input: JSON.stringify(payload),
-        env: {
-          HOME: stateDir,
-          PATH: process.env.PATH ?? "/usr/bin:/bin",
-          XDG_STATE_HOME: stateDir,
-          ...options?.env,
-        },
-      })
-    }
-
-    it("never modifies the Agent tool's model input, for any input shape", () => {
-      const inputs = [
-        "claude-opus-4-7",
-        "sonnet",
-        "opus",
-        "haiku",
-        "inherit",
-        "balanced",
-        "gpt-4o",
-        "totally-made-up-alias",
-        null,
-      ]
-      for (const model of inputs) {
-        const stdout = runPreToolAgent(model)
-        // No dispatch case handles `pre-tool-agent` anymore — the hook falls
-        // through to the unknown-command default, which always emits empty
-        // stdout. Never a rewrite, never a permissionDecision.
-        expect(stdout.trim()).toBe("")
-      }
-    })
-
-    it("logs the unrecognized pre-tool-agent invocation to the state dir rather than emitting a rewrite", () => {
-      const tempDir = makeTempDir()
-      const stateDir = path.join(tempDir, "state")
-      mkdirSync(stateDir, { recursive: true })
-
-      const stdout = runHook(["pre-tool-agent"], {
-        input: JSON.stringify({ tool_input: { model: "balanced" } }),
-        env: {
-          HOME: tempDir,
-          PATH: process.env.PATH ?? "/usr/bin:/bin",
-          XDG_STATE_HOME: stateDir,
-        },
-      })
-
-      expect(stdout.trim()).toBe("")
-      const sessionLog = readLogLines(path.join(stateDir, "akm-claude/session.log"))
-      expect(sessionLog.some((line) => line.includes("runtime_error\tunknown_command\tpre-tool-agent"))).toBe(true)
-    })
-
   })
 
   itPosix("shell shim notifies the agent and disables Claude hooks when Bun is unavailable", () => {
@@ -2651,38 +2594,6 @@ exit 0
       env,
     })
     expect(readFileSync(callLog, "utf8")).toContain("info --format json -q")
-  })
-
-  itPosix("subagent-start injects scoped AKM context", () => {
-    const tempDir = makeTempDir()
-    const binDir = path.join(tempDir, "bin")
-    const stateDir = path.join(tempDir, "state")
-    const bundleDir = makeBundle(tempDir, ["workflows/release"])
-    mkdirSync(binDir, { recursive: true })
-    mkdirSync(stateDir, { recursive: true })
-
-    writeFileSync(
-      path.join(binDir, "akm"),
-      `#!/usr/bin/env sh
-exit 0
-`,
-    )
-    chmodSync(path.join(binDir, "akm"), 0o755)
-
-    const stdout = runHook(["subagent-start"], {
-      input: JSON.stringify({ session_id: "sess-subagent-1", agent: "reviewer", task: "Review auth middleware" }),
-      env: {
-        HOME: tempDir,
-        PATH: `${binDir}:/usr/bin:/bin`,
-        XDG_STATE_HOME: stateDir,
-        AKM_BUNDLE_DIR: bundleDir,
-      },
-    })
-
-    const payload = JSON.parse(stdout.trim())
-    expect(payload.hookSpecificOutput.hookEventName).toBe("SubagentStart")
-    expect(payload.hookSpecificOutput.additionalContext).toContain("Role: reviewer")
-    expect(payload.hookSpecificOutput.additionalContext).toContain("Review auth middleware")
   })
 
   it("task-created and task-completed log task lifecycle without breaking", () => {

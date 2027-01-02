@@ -340,7 +340,7 @@ describe("version policy", () => {
   })
 
   test("every CI install of the real Codex pins one version, which claude/README.md names", () => {
-    // tests/real-hosts.test.ts pins the trust hashes the real Codex computes for the two hooks, so a Codex that moves has
+    // tests/real-hosts.test.ts pins the trust hashes the real Codex computes for its hooks, so a Codex that moves has
     // to move everywhere it runs, and be written down: tests.yml installs it for Linux and for Windows, release.yml for
     // the release gate.
     const [tests, release] = [".github/workflows/tests.yml", ".github/workflows/release.yml"]

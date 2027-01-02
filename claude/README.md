@@ -2,10 +2,11 @@
 
 Claude Code plugin for [AKM](https://github.com/itlackey/akm). It carries the `akm-cli` it was tested with. It provides an AKM skill, five slash commands, and lifecycle hooks that curate context and learn from concept usage.
 
-The AKM skill also supports delegating work to an AKM agent through Claude's
-existing Bash tool. It invokes `akm run <agent-ref>` directly; it does not use MCP,
-generated Claude agent definitions, or hooks that intercept Claude's native
-`Agent` tool. See `skills/akm/SKILL.md` for the dispatch contract.
+A bundle's agents can be used as subagents: when a subagent is about to start, the
+plugin shows the calling agent the bundle's agents that match the brief, and a start
+that names one by its ref becomes that agent ([Bundle agents](#bundle-agents-as-subagents)).
+`akm run <agent-ref>` still runs an agent as a process of its own; see
+`skills/akm/SKILL.md`.
 
 ## Installation
 
@@ -54,9 +55,10 @@ Hooks are non-blocking and keep local, redacted state for feedback and memory ca
 | `SessionStart` | Verifies Bun and AKM availability, warms AKM data, and injects the AKM discovery guidance plus pending proposals, the project's rules and most-used assets (at a start, a clear and after a compaction; [details](#session-rules-and-most-used-assets)), and curated context when available. Surfaces a missing bundle or a failed previous extraction to both the model and the user. |
 | `UserPromptSubmit` | Curates substantive prompts and supplies the result as additional context. It also captures explicit memories, corrections, guardrails, preferences, and positive feedback. High-confidence durable signals are authored asynchronously with `akm proposal new`; repeated task intent across distinct sessions can produce a skill proposal. Retrospective praise still credits concepts the session recently touched. Only text you typed counts: subagent hand-backs, cross-session messages, task notifications, the post-compaction continuation and, under Codex, a prompt a subagent received are never recorded as intent, learned from, or read as praise. A harness block such as `<system-reminder>` in front of what you typed is set aside, and the rest is the prompt. |
 | `UserPromptExpansion` | Records use of the five AKM slash commands. |
+| `PreToolUse` on `Agent` | When a subagent is about to start: shows the calling agent the bundle's matching agents, or turns a ref it named into that agent. No other tool is touched. See [Bundle agents](#bundle-agents-as-subagents). |
 | `PostToolUse` / `PostToolUseFailure` | Records tool observations. A successful `akm` command that used a concept also submits deduplicated positive feedback for eligible concepts; a failed one submits nothing and logs a warning naming its concepts, which are not remembered as used, so later praise does not credit them. |
 | `PostToolBatch` | Adds a compact batch observation to local session state. |
-| `SubagentStart` | Injects concise AKM context for the subagent. |
+| `SubagentStart` | Gives the subagent the project's rules, in full: a subagent starts with none of what `SessionStart` gave the session. See [Session rules](#session-rules-and-most-used-assets). |
 | `TaskCreated` / `TaskCompleted` | Records task lifecycle summaries for later memory extraction. |
 | `PostCompact` | Preserves a compacted-session observation for later recall. (A compaction also fires `SessionStart` with source `compact`, which reloads the rules and most-used assets.) |
 | `SessionEnd` | Refreshes the local AKM index and starts non-blocking session extraction. |
@@ -71,10 +73,21 @@ At session start, and again after each compaction, the `SessionStart` hook puts 
 
 - **Which project.** The session's directory selects the project through akm's `projects` config, as for every other call. With no project, `akm rules` returns the shared rules of your default bundle, and the list reads only the bundle `akm rules` reported (`--project none --from <bundle>`), with no selection filters or preferences; with no bundle reported, `--project none` alone.
 - **When.** `SessionStart` with source `startup`, `clear` or `compact` (a missing source counts as a start). A `resume` or `fork` does not reload: the transcript still holds them. Duplicate callbacks for the same event within 10 seconds load once. Ordinary prompts never reload.
-- **Codex.** The same hook runs under Codex, whose manifest is unchanged (a changed hook command asks every user to trust it again). Codex fires `SessionStart` with source `compact` after a compaction, so the reload needs no separate hook.
-- **Budget.** The 4000-character context budget covers the whole `SessionStart` context. The sections take what the primer, warnings, pending proposals before them leave, rule text first. A rule is shown whole or left out; if rules are left out, the section ends with a note saying how many and that `akm rules` shows them all. The most-used list names at most 10 assets and says when it was cut or left out to fit. A project with rules and no usage history gets its rules and no list.
+- **Codex.** The same hook runs under Codex. Codex fires `SessionStart` with source `compact` after a compaction, so the reload needs no separate hook.
+- **Rules are sent whole.** Rules are instructions, so rule text is outside the plugin's context budget and is never cut or left out by the plugin. Each program has a limit of its own on one hook's text: Claude Code replaces a message of more than 10,000 characters with its first 2,000 and the path of a file holding the rest, and Codex cuts the middle out of one longer than 2,500 tokens. The plugin adds nothing for that case.
+- **Subagents.** A subagent starts with a fresh context, so the `SubagentStart` hook gives it the same rules, in full and alone, in Claude Code and in Codex.
+- **Budget.** The 4000-character context budget covers the rest of the `SessionStart` context: the primer, warnings, pending proposals, the most-used list and the curated results. The most-used list names at most 10 assets and says when it was cut or left out to fit. A project with rules and no usage history gets its rules and no list.
 - **What counts as use.** akm counts `akm show` events by a user in the last 90 days, per project; search and curate results do not count. The `akm rules` call records its own `rules` usage event in akm, never a search or show event, so loading the sections never raises their own ranking. Events recorded before akm attributed a project count for no project.
 - **Prompt-time curation** is unchanged and independent of this load.
+
+### Bundle agents as subagents
+
+A bundle's agent assets are found the way every other asset is: akm is searched, the agent reads the matches and picks one by its ref. The plugin runs that search at the moment a subagent is about to start, and turns a ref the caller named into the agent. It chooses nothing.
+
+- **A start that names a bundle agent** (the `Agent` tool's `subagent_type`, or `agent_type` on Codex's `spawn_agent`, holding a ref such as `agents/code-review-expert`): `akm show` gives the agent's text, and the call is changed to start the general-purpose worker with that text ahead of the brief. When the agent names a model and the caller set none, the subagent is started on it: an alias (`model: balanced`) is the model `akm models --harness claude` (or `codex`) reports for it, no model is passed for an alias the harness has none for, and a `model` that is not an alias is a model name, passed as written. A program that does not have that model refuses the start and says why (Claude Code's `Agent` tool takes `sonnet`, `opus`, `haiku` and `fable` only); the caller can start again with a model of its own, which is never replaced. This needs an akm that has `akm models --harness`; with an older one no model is passed. The plugin asks akm whether the type is one of its agents; it does not judge what a ref looks like.
+- **Any other start** is stopped once. The plugin runs `akm search --type agent` with the opening of the brief, and the calling agent is given up to three matches (ref and description) and told to start again with the ref of one that fits, or exactly as before. The same brief in the same session is not stopped again. When akm has no agent to offer, or cannot be asked, the start goes through untouched.
+- **Permissions.** In Claude Code a changed call carries no permission decision, so your own rules for the `Agent` tool apply as before; the stop is a deny, which grants nothing. Codex takes a changed call only in the form its documentation gives for rewriting one (`permissionDecision: "allow"` with `updatedInput`); approval prompts are a separate Codex event that this hook does not answer.
+- **Cost.** A stopped first attempt adds the match list and one extra turn in which the agent sends the brief again. Each start runs `akm show` (when a type is named), on a first attempt `akm search`, and for an agent that names a model `akm models`. `akm show` fails for a type that is not one of akm's agents (`general-purpose`, `Explore`), which is the answer the plugin needs; the hook's log records it as a failed akm call.
 
 ### Automatic learning proposals
 
@@ -100,11 +113,12 @@ Codex gets:
 - the AKM skill, which drives the bundled `akm` CLI;
 - the five commands, as skills. Codex converts a plugin's `commands/*.md` into skills when it installs the plugin; they are listed as `akm:source-command-akm-search` and so on (type `$` or run `/skills` to pick one). It skips a command that has a `$ARGUMENTS` or `$1` placeholder, so the commands take their input as the text the user gave with them: in Codex that is the request, in Claude Code an `ARGUMENTS:` line it appends to the command;
 - the `SessionStart` hook (`session-start`): starts the bundled AKM, warms AKM data, and injects the AKM primer with pending proposals, the project's rules and most-used assets and curated context when available. It tells you and the model when the plugin's AKM or the bundle is missing;
-- the `UserPromptSubmit` hook (`curate-prompt`): curates substantive prompts and adds the result as context. It also captures explicit memories, corrections, guardrails and preferences, which become reviewable proposals ([Automatic learning proposals](#automatic-learning-proposals)).
+- the `UserPromptSubmit` hook (`curate-prompt`): curates substantive prompts and adds the result as context. It also captures explicit memories, corrections, guardrails and preferences, which become reviewable proposals ([Automatic learning proposals](#automatic-learning-proposals));
+- the `PreToolUse` hook on `spawn_agent` (`subagent-tool`) and the `SubagentStart` hook (`subagent-start`): bundle agents as subagents, and the project's rules for each subagent, as in Claude Code ([Bundle agents](#bundle-agents-as-subagents)). They are new hooks, so Codex lists them as untrusted in `/hooks` until you review them; the two hooks above keep their commands and their trust.
 
 On macOS and Linux the hooks go through `hooks/akm-hook.sh`; on Windows each hook's `commandWindows` runs `hooks/akm-hook.ts` directly (see [Windows](#windows)).
 
-**No tool feedback.** Codex's `PostToolUse` gives a Bash command's output but no exit status, and it has no failure event, so a failed `akm` command cannot be told from a successful one. The Codex manifest registers no `PostToolUse` hook (nor any other hook of the Lifecycle Hooks table), and the hook submits no feedback under Codex whatever `plugins.autoFeedback` says: nothing is recorded as used, and no feedback is sent, neither after a tool call nor for a "that worked". Record feedback yourself, with `akm feedback` or the `akm-feedback` command.
+**No tool feedback.** Codex's `PostToolUse` gives a Bash command's output but no exit status, and it has no failure event, so a failed `akm` command cannot be told from a successful one. The Codex manifest registers no `PostToolUse` hook (of the Lifecycle Hooks table it has the four listed above), and the hook submits no feedback under Codex whatever `plugins.autoFeedback` says: nothing is recorded as used, and no feedback is sent, neither after a tool call nor for a "that worked". Record feedback yourself, with `akm feedback` or the `akm-feedback` command.
 
 **Updates.** Codex updates the plugin by itself every time it starts; `codex plugin marketplace upgrade akm-plugins` does it on demand. A release that changes a hook's command shows that hook as modified in `/hooks`, and it does not run until you trust it again.
 
@@ -155,7 +169,7 @@ What differs from macOS and Linux:
 `.github/workflows/tests.yml` runs a `windows` job on `windows-latest` for every pull request and every push to `main`. It runs:
 
 - the hook tests, with Git for Windows off `PATH`. Claude's exec-form handlers run the way Claude Code runs them; Codex's `commandWindows` runs through `pwsh`, Windows PowerShell 5.1 and `cmd.exe /C`, and with a PowerShell console code page of 932; each against a fake akm that is `akm.cmd`;
-- the real Claude Code (2.1.286) and the real Codex (0.160.0), installed from npm and started with no credential. `claude -p` registers the manifest's 23 handlers and runs SessionStart, UserPromptSubmit and SessionEnd through exec form before it stops at "Not logged in". `codex exec` runs the two hooks, with the plugin installed from the checkout and trusted the way `/hooks` does, before its model provider, a dead local port, refuses the request.
+- the real Claude Code (2.1.286) and the real Codex (0.160.0), installed from npm and started with no credential. `claude -p` registers the manifest's handlers and runs SessionStart, UserPromptSubmit and SessionEnd through exec form before it stops at "Not logged in". `codex exec` runs the two hooks, with the plugin installed from the checkout and trusted the way `/hooks` does, before its model provider, a dead local port, refuses the request.
 
 Tests that write their fake akm as a POSIX `sh` script, assert POSIX mode bits or run `akm-hook.sh` are skipped there by name (`[skipped on Windows: ...]`): `tests/host-runtime.ts` explains why, and `tests/hook-commands.test.ts` and `tests/codex-plugin.test.ts` run the same hook modes against the Windows-capable fake.
 
@@ -208,7 +222,7 @@ The other variables the plugin reads are not settings:
 | `AKM_CONFIG_DIR` | Where akm's `config.json` is (akm's own location variable). |
 | `AKM_BUNDLE_DIR` | The AKM bundle root (akm's own variable). Set it when you can: without it the hooks discover the bundle by spawning `akm doctor info`, which adds a subprocess to every file-tool hook that sees a concept-like token. |
 
-The retired setting variables (`AKM_AUTO_FEEDBACK`, `AKM_INDEX_ON_SESSION_END`, `AKM_CURATE_LIMIT`, `AKM_CURATE_TIMEOUT`, `AKM_PENDING_PROPOSAL_TIMEOUT`, `AKM_AUTO_LEARNING`, `AKM_AUTO_MEMORY`) are ignored, and a warning names the key that replaces each. Everything else that used to be a variable is a constant now: prompt curation is always on; the curate score floor and `--type` filter are gone; the context budget is 4000 characters; state files are capped at 1 MiB; the cached quality classification lives 24 hours; automatic feedback needs a classifier confidence of 0.6, a learning proposal 0.75 and a skill proposal three distinct sessions; the proposal worker is capped at 10 minutes; the retrospective vocabulary is fixed.
+The retired setting variables (`AKM_AUTO_FEEDBACK`, `AKM_INDEX_ON_SESSION_END`, `AKM_CURATE_LIMIT`, `AKM_CURATE_TIMEOUT`, `AKM_PENDING_PROPOSAL_TIMEOUT`, `AKM_AUTO_LEARNING`, `AKM_AUTO_MEMORY`) are ignored, and a warning names the key that replaces each. Everything else that used to be a variable is a constant now: prompt curation is always on; the curate score floor and `--type` filter are gone; the context budget is 4000 characters, the project's rules apart; state files are capped at 1 MiB; the cached quality classification lives 24 hours; automatic feedback needs a classifier confidence of 0.6, a learning proposal 0.75 and a skill proposal three distinct sessions; the proposal worker is capped at 10 minutes; the retrospective vocabulary is fixed.
 
 Hooks keep their state under `$XDG_STATE_HOME/akm-claude` (`~/.local/state/akm-claude`; `%USERPROFILE%\.local\state\akm-claude` on Windows), and under Codex in its plugin data directory (`PLUGIN_DATA`), labelled `codex` by the `--harness=codex` flag in the Codex manifest's commands.
 
@@ -238,5 +252,5 @@ Hooks never write diagnostics to stderr. The few failures only you can fix — A
 3. Inspect the selected concept with `/akm-show`.
 4. Record the result with `/akm-feedback`.
 5. Save durable project knowledge with `/akm-remember`.
-6. Delegate specialized work with `akm run <agent-ref>` when an AKM agent's
-   prompt, model, or tool policy is part of the task.
+6. Give specialized work to a bundle agent: start a subagent with the agent's ref
+   as its type, or run it as a process of its own with `akm run <agent-ref>`.
