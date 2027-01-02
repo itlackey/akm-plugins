@@ -10,7 +10,7 @@ export type StandInApi = "anthropic" | "responses"
 export type ModelStandIn = {
   url: string
   /** Each model request so far: whether it came from the caller or from a subagent given BRIEF, and all its text. */
-  requests: Array<{ from: "caller" | "subagent" | "other"; model: string; text: string }>
+  requests: Array<{ from: "caller" | "subagent" | "other"; text: string }>
   stop: () => void
 }
 
@@ -71,7 +71,7 @@ export function startModelStandIn(api: StandInApi): ModelStandIn {
       const turns: any[] = (api === "anthropic" ? body.messages : body.input) ?? []
       const text = JSON.stringify([body.system ?? body.instructions ?? "", turns])
       const from = text.includes(CALLER_PROMPT) ? "caller" : text.includes("STAND-IN-BRIEF") ? "subagent" : "other"
-      const id = requests.push({ from, model: String(body.model ?? ""), text })
+      const id = requests.push({ from, text })
       const results =
         api === "anthropic"
           ? turns.flatMap((turn) => (Array.isArray(turn.content) ? turn.content : [])).filter((part: any) => part?.type === "tool_result").map((part: any) => JSON.stringify(part.content))

@@ -33,6 +33,12 @@
               "commandWindows": "bun \"${PLUGIN_ROOT}/hooks/akm-hook.ts\" session-start --harness=codex",
               "timeout": 120,
               "statusMessage": "Checking the AKM CLI and loading bundle hints..."
+            },
+            {
+              "type": "command",
+              "command": "[ -f \"${PLUGIN_ROOT}/hooks/akm-hook.sh\" ] || exit 0; sh \"${PLUGIN_ROOT}/hooks/akm-hook.sh\" session-rules --harness=codex",
+              "commandWindows": "bun \"${PLUGIN_ROOT}/hooks/akm-hook.ts\" session-rules --harness=codex",
+              "timeout": 120
             }
           ]
         }

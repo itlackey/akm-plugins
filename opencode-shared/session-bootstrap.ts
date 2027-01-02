@@ -5,7 +5,7 @@
 // each turn; akm is asked once when the session starts (or the plugin first sees it, which
 // covers a resumed session) and again after each compaction. Callbacks for the same event
 // within DUPLICATE_WINDOW_MS share one load.
-import { NO_BOOTSTRAP, type SessionBootstrapText, claimBootstrap } from "../claude/shared/session-bootstrap"
+import { claimBootstrap } from "../claude/shared/session-bootstrap"
 
 export type SessionBootstrap = {
   /** Load for a session the plugin has not loaded yet; a no-op once it has. */
@@ -13,16 +13,16 @@ export type SessionBootstrap = {
   /** Load again after a compaction: the new context holds none of it. */
   compacted(sessionID: string): Promise<void>
   /**
-   * The held rules and list, after any load in flight has finished or `waitMs` has passed, whichever is
+   * The held text, after any load in flight has finished or `waitMs` has passed, whichever is
    * first: a slow akm must not hold a request back. The load carries on for the next one.
    */
-  text(sessionID: string): Promise<SessionBootstrapText>
+  text(sessionID: string): Promise<string>
   clear(sessionID: string): void
 }
 
-/** `load` renders the bootstrap for a session; both parts are "" when it has nothing or a lookup failed. */
-export function createSessionBootstrap(load: (sessionID: string) => Promise<SessionBootstrapText>, waitMs = 3_000): SessionBootstrap {
-  const texts = new Map<string, SessionBootstrapText>()
+/** `load` renders the bootstrap for a session and returns "" when it has nothing or a lookup failed. */
+export function createSessionBootstrap(load: (sessionID: string) => Promise<string>, waitMs = 3_000): SessionBootstrap {
+  const texts = new Map<string, string>()
   const loading = new Map<string, Promise<void>>()
   const started = new Set<string>()
   const seen: Record<string, number> = {}
@@ -34,7 +34,7 @@ export function createSessionBootstrap(load: (sessionID: string) => Promise<Sess
       .then(
         (text) => {
           // A failed lookup keeps what the session already holds.
-          if (text.rules || text.list) texts.set(sessionID, text)
+          if (text) texts.set(sessionID, text)
         },
         () => {},
       )
@@ -55,7 +55,7 @@ export function createSessionBootstrap(load: (sessionID: string) => Promise<Sess
         await Promise.race([inFlight, new Promise<void>((resolve) => (timer = setTimeout(resolve, waitMs)))])
         if (timer) clearTimeout(timer)
       }
-      return texts.get(sessionID) ?? NO_BOOTSTRAP
+      return texts.get(sessionID) ?? ""
     },
     clear(sessionID) {
       texts.delete(sessionID)

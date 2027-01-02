@@ -38,6 +38,15 @@
             ],
             "timeout": 120,
             "statusMessage": "Checking the AKM CLI and loading AKM context..."
+          },
+          {
+            "type": "command",
+            "command": "bun",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/akm-hook.ts",
+              "session-rules"
+            ],
+            "timeout": 120
           }
         ]
       }

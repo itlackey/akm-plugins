@@ -41,16 +41,19 @@ const claudeHandlerCount = Object.values(claudeManifest.hooks as Record<string, 
 // `commandWindows` on Windows) with the timeout and status message, not the version or the install path. Changing any
 // of them asks every Codex user to trust the hooks again, so a change here is a decision. The same on Codex 0.147.0,
 // 0.159.0 and 0.159.3; 0.160.0 hashes with the same sources (hooks/src/engine/discovery.rs, config/src/fingerprint.rs).
+/** By the mode each hook runs. */
 const TRUST_HASHES = {
   posix: {
-    sessionStart: "sha256:6c7c4ebaa7d4f77513de3a63794d72db52f2736fed74ba481768b31b491c22a5",
-    userPromptSubmit: "sha256:a76719185323239f40679d64d0ba75121428435cac1c83963c54793bb1309637",
-    subagentStart: "sha256:14affc3f76eca9cd09b52a6b69552f8faee578496f6dbebe7a0ffd311509d37f",
+    "session-start": "sha256:6c7c4ebaa7d4f77513de3a63794d72db52f2736fed74ba481768b31b491c22a5",
+    "session-rules": "sha256:b17db6833dc08f602cb2aa8cb74b3b28151ce329dcce6b22c616da1c985ae10e",
+    "curate-prompt": "sha256:a76719185323239f40679d64d0ba75121428435cac1c83963c54793bb1309637",
+    "subagent-start": "sha256:14affc3f76eca9cd09b52a6b69552f8faee578496f6dbebe7a0ffd311509d37f",
   },
   windows: {
-    sessionStart: "sha256:e7e57212c07fed2b3a1379af5e9673427775519d8fc3a0a7956037eb63dc0e2b",
-    userPromptSubmit: "sha256:c66747d1d7ca0b86602c058a8b4d7c3b765e5826295de7abb5791d993e9c9d74",
-    subagentStart: "sha256:77fbcd667184a95025263e0bb309abc82c0f37e35876d9cc66b211a8120d4996",
+    "session-start": "sha256:e7e57212c07fed2b3a1379af5e9673427775519d8fc3a0a7956037eb63dc0e2b",
+    "session-rules": "sha256:237a17ca68ec7426db99cf7457d99147996382d7a68545de4f6eb48b537616ce",
+    "curate-prompt": "sha256:c66747d1d7ca0b86602c058a8b4d7c3b765e5826295de7abb5791d993e9c9d74",
+    "subagent-start": "sha256:77fbcd667184a95025263e0bb309abc82c0f37e35876d9cc66b211a8120d4996",
   },
 }
 
@@ -197,7 +200,7 @@ describe.skipIf(!claudeBin)("the real Claude Code", () => {
   )
 
   it(
-    "gives a subagent the project's rules at its start",
+    "gives the session, and a subagent at its start, the project's rules",
     async () => {
       const sandbox = makeSandbox(bundleWithRule)
       const model = (standIn = startModelStandIn("anthropic"))
@@ -215,6 +218,7 @@ describe.skipIf(!claudeBin)("the real Claude Code", () => {
       const run = claude(["-p", CALLER_PROMPT])
       try {
         const subagent = await subagentRequest(model)
+        expect(model.requests.find((request) => request.from === "caller")?.text).toContain(RULE)
         expect(subagent.text).toContain(BRIEF)
         expect(subagent.text).toContain(RULE)
       } finally {
@@ -335,10 +339,10 @@ describe.skipIf(!codexBin)("the real Codex", () => {
       const sandbox = makeSandbox()
       const { codexHome, env, hooks, skills } = await installCodexPlugin(sandbox)
 
-      // Exactly the three hooks, untrusted until reviewed, with this platform's command: Codex hashes the effective one.
-      expect(hooks.map((hook) => hook.eventName).sort()).toEqual(["sessionStart", "subagentStart", "userPromptSubmit"])
+      // Exactly the four hooks, untrusted until reviewed, with this platform's command: Codex hashes the effective one.
+      expect(hooks.map((hook) => hook.eventName).sort()).toEqual(["sessionStart", "sessionStart", "subagentStart", "userPromptSubmit"])
       expect(hooks.every((hook) => hook.trustStatus === "untrusted")).toBe(true)
-      expect(Object.fromEntries(hooks.map((hook) => [hook.eventName, hook.currentHash]))).toEqual(TRUST_HASHES[IS_WINDOWS ? "windows" : "posix"])
+      expect(Object.fromEntries(hooks.map((hook) => [/ ([\w-]+) --harness=codex$/.exec(hook.command)?.[1], hook.currentHash]))).toEqual(TRUST_HASHES[IS_WINDOWS ? "windows" : "posix"])
       for (const hook of hooks) {
         expect(hook.command).toContain("--harness=codex")
         expect(hook.command).not.toContain("${")
@@ -378,7 +382,7 @@ describe.skipIf(!codexBin)("the real Codex", () => {
   )
 
   it(
-    "gives a subagent the project's rules at its start",
+    "gives the session, and a subagent at its start, the project's rules",
     async () => {
       const sandbox = makeSandbox(bundleWithRule)
       const model = (standIn = startModelStandIn("responses"))
@@ -388,6 +392,7 @@ describe.skipIf(!codexBin)("the real Codex", () => {
       const proc = codexExec(sandbox, env, CALLER_PROMPT)
       try {
         const subagent = await subagentRequest(model)
+        expect(model.requests.find((request) => request.from === "caller")?.text).toContain(RULE)
         expect(subagent.text).toContain(BRIEF)
         expect(subagent.text).toContain(RULE)
       } finally {

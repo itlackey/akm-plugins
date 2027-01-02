@@ -1,7 +1,6 @@
 /**
  * Session bootstrap (#154): the project's rules and the assets used most in it,
- * loaded at session start and after each compaction. The rules are instructions and are sent
- * whole; the list is a hint and takes what its budget allows. One implementation for the
+ * loaded at session start and after each compaction. One implementation for the
  * Claude/Codex hook and both OpenCode plugins; the host supplies `run`, which
  * invokes the public `akm` CLI and returns its stdout ("" when the call failed).
  *
@@ -13,6 +12,13 @@
  */
 
 import { akmResultList } from "./result-list"
+
+/**
+ * What the rules and the list may use together. They travel on their own: a hook message of their own in Claude Code
+ * and Codex, outside the plugin's context budget in OpenCode. Claude Code replaces a message over 10,000 characters
+ * with its first 2,000, and Codex cuts the middle out of one over 2,500 tokens (about 10,000 bytes), so this stays under both.
+ */
+export const BOOTSTRAP_BUDGET_CHARS = 9500
 
 /** How many most-used assets the list names. */
 export const USAGE_LIST_SIZE = 10
@@ -44,10 +50,6 @@ export type BootstrapRun = (args: string[]) => Promise<string>
 type Rule = { ref: string; content: string }
 type Hit = { ref: string; description: string }
 
-/** What a session is given at its start. A part with nothing to say is "". */
-export type SessionBootstrapText = { readonly rules: string; readonly list: string }
-export const NO_BOOTSTRAP: SessionBootstrapText = { rules: "", list: "" }
-
 /** One JSON object from akm output; undefined when it is not one. */
 export function parseJson(raw: string): Record<string, unknown> | undefined {
   try {
@@ -63,54 +65,74 @@ export type BootstrapOptions = {
   project?: string
   /** Read-only OpenCode sessions have no CLI: the text names the `akm_show` tool instead of commands. */
   readonly?: boolean
-  /** Characters the most-used list may use. Rule text is not counted: every rule is sent whole. */
+  /** A subagent's start: the rules and no list. */
+  rulesOnly?: boolean
+  /** Characters this block may use; rule text comes first, then the list. */
   budgetChars: number
   /** Test seam: how long the whole load may take. */
   deadlineMs?: number
 }
 
 /**
- * The rules and the list, each "" when there is nothing to say: no rules, no usage history or no
- * budget for the list, and both after a failed `akm rules` call.
+ * The rendered bootstrap block, or "" when there is nothing to say: no rules and no
+ * usage history, a failed `akm rules` call, or no budget.
  *
  * The list is read for the project `akm rules` reports; with none, from the first
  * bundle it read, with no selection filters or preferences.
  */
-export async function loadSessionBootstrap(run: BootstrapRun, options: BootstrapOptions): Promise<SessionBootstrapText> {
+export async function loadSessionBootstrap(run: BootstrapRun, options: BootstrapOptions): Promise<string> {
   try {
     return await load(run, options)
   } catch {
-    return NO_BOOTSTRAP
+    return ""
   }
 }
 
-function renderRules(rules: Rule[]): string {
-  if (rules.length === 0) return ""
-  return ["# AKM rules for this session\nStanding rules from the AKM bundle. Each is under its source ref.", ...rules.map((rule) => `## ${rule.ref}\n${rule.content}`)].join("\n\n")
-}
-
-async function load(run: BootstrapRun, options: BootstrapOptions): Promise<SessionBootstrapText> {
+async function load(run: BootstrapRun, options: BootstrapOptions): Promise<string> {
+  if (options.budgetChars <= 0) return ""
   const deadline = Date.now() + (options.deadlineMs ?? LOAD_DEADLINE_MS)
   const override = options.project ? ["--project", options.project] : []
   const response = parseJson(await run(["rules", "--format", "json", "-q", ...override]))
-  if (!response || !Array.isArray(response.rules)) return NO_BOOTSTRAP
+  if (!response || !Array.isArray(response.rules)) return ""
   const rules: Rule[] = []
   for (const entry of response.rules as Array<{ ref?: unknown; content?: unknown } | null>) {
     if (typeof entry?.ref !== "string" || !entry.ref || typeof entry.content !== "string" || !entry.content.trim()) continue
     rules.push({ ref: entry.ref, content: entry.content.trim() })
   }
-  const remaining = options.budgetChars
+
+  let remaining = options.budgetChars
+  const sections: string[] = []
+
+  if (rules.length > 0) {
+    const heading = "# AKM rules for this session\nStanding rules from the AKM bundle. Each is under its source ref."
+    const leftOutNote = (left: Rule[]) =>
+      left.length === 0
+        ? ""
+        : `Not every rule is shown: ${left.length} of ${rules.length} left out to fit the context budget. ${options.readonly ? `Read them with \`akm_show\`: ${left.map((rule) => rule.ref).join(", ")}.` : "List them all with `akm rules`."}`
+    const bodies: string[] = []
+    let used = heading.length
+    for (const [i, rule] of rules.entries()) {
+      const section = `## ${rule.ref}\n${rule.content}`
+      // A rule is whole or left out (a clipped rule would read as the full rule); the note for the rest must still fit.
+      if (used + section.length + 2 + leftOutNote(rules.slice(i + 1)).length + 2 > remaining) break
+      bodies.push(section)
+      used += section.length + 2
+    }
+    const note = leftOutNote(rules.slice(bodies.length))
+    const text = [heading, ...bodies, ...(note ? [note] : [])].join("\n\n")
+    sections.push(text)
+    remaining -= text.length + 2
+  }
 
   const usageScope = response.project ? override : ["--project", "none", ...(Array.isArray(response.bundles) && typeof response.bundles[0] === "string" ? ["--from", response.bundles[0]] : [])]
   const usage: Hit[] =
-    remaining > 0 && Date.now() < deadline
+    !options.rulesOnly && remaining > 0 && Date.now() < deadline
       ? akmResultList(parseJson(await run(["doctor", "metrics", "assets", "--limit", String(USAGE_LIST_SIZE), "--detail", "normal", "--format", "json", "-q", ...usageScope])) ?? {}).flatMap((hit) => {
           const record = hit as { ref?: unknown; description?: unknown } | null
           return typeof record?.ref === "string" && record.ref ? [{ ref: record.ref, description: typeof record.description === "string" ? record.description : "" }] : []
         })
       : []
 
-  let list = ""
   if (usage.length > 0) {
     const heading = `# AKM assets used most here\nMost used first. Read one with ${options.readonly ? "`akm_show`" : "`akm show <ref>`"} before relying on it.`
     const lines: string[] = []
@@ -122,9 +144,9 @@ async function load(run: BootstrapRun, options: BootstrapOptions): Promise<Sessi
       lines.push(line)
       used += line.length + 1
     }
-    if (lines.length > 0) list = [heading, ...lines, ...(lines.length < usage.length ? [USAGE_CUT_NOTE] : [])].join("\n")
-    else if (remaining >= USAGE_LEFT_OUT_NOTE.length) list = USAGE_LEFT_OUT_NOTE
+    if (lines.length > 0) sections.push([heading, ...lines, ...(lines.length < usage.length ? [USAGE_CUT_NOTE] : [])].join("\n"))
+    else if (remaining >= USAGE_LEFT_OUT_NOTE.length) sections.push(USAGE_LEFT_OUT_NOTE)
   }
 
-  return { rules: renderRules(rules), list }
+  return sections.join("\n\n")
 }
