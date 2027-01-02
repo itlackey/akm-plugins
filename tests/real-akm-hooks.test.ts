@@ -193,6 +193,8 @@ describe.skipIf(!installed && !process.env.CI)("the prompt hooks against the pin
       hookEventName: "PreToolUse",
       updatedInput: { description: "Review the PR", subagent_type: "general-purpose", prompt: asReviewer, run_in_background: true },
     })
+    // In auto mode Claude Code has the caller send the changed call itself: it is not stopped with the matches.
+    expect(claudeSubagentTool("subagent-claude-3", output.updatedInput)).toBeUndefined()
   }, TIMEOUT_MS)
 
   test("Claude Code: a brief that starts with a list item is searched as text", () => {

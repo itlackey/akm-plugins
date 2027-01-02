@@ -30,7 +30,7 @@ export type SubagentHost = {
   harness: string | null
   /** The name of the subagent tool's type field, for the words given to the caller. */
   typeField: string
-  /** The briefs already stopped once in this session. A start with one of them goes through. */
+  /** The briefs already dealt with in this session: stopped once, or built from a ref. A start with one goes through. */
   answered: { has(brief: string): boolean; add(brief: string): void }
 }
 
@@ -52,7 +52,13 @@ export async function decideSubagentStart(run: BootstrapRun, start: SubagentStar
     const shown = parseJson(await run(["show", "--format", "json", "-q", "--", start.type]))
     if (shown?.type === "agent" && typeof shown.prompt === "string" && shown.prompt.trim()) {
       const model = start.model || host.harness === null || typeof shown.modelHint !== "string" || !shown.modelHint ? null : await modelOn(run, host.harness, shown.modelHint)
-      return { kind: "agent", brief: `${shown.prompt.trim()}\n\n# Task\n\n${start.brief}`, model }
+      const brief = `${shown.prompt.trim()}\n\n# Task\n\n${start.brief}`
+      // The agent is chosen: this brief is not one to search for. Claude Code in auto mode has the caller send it again.
+      // A record that cannot be written costs that caller one stop; it does not cost the agent.
+      try {
+        host.answered.add(brief)
+      } catch {}
+      return { kind: "agent", brief, model }
     }
   }
 

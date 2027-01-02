@@ -834,7 +834,7 @@ async function subagentStart(): Promise<string> {
   return emitHookContext("SubagentStart", rules)
 }
 
-/** The briefs of `sid` whose start was already stopped once: one marker each, since every hook run is a new process. */
+/** The briefs of `sid` already dealt with (see `SubagentHost.answered`): one marker each, since every hook run is a new process. */
 function answeredBriefs(sid: string): SubagentHost["answered"] {
   const marker = (brief: string) => path.join(SUBAGENT_BRIEFS_DIR, createHash("sha256").update(`${sid}\0${brief}`).digest("hex"))
   return {

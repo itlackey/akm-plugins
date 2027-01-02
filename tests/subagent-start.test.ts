@@ -49,6 +49,28 @@ describe("a start that names a bundle agent", () => {
     expect(cli.ran("search")).toEqual([])
   })
 
+  test("the brief it was given is not stopped when the caller sends it again", async () => {
+    // Claude Code in auto mode does not run a call a hook changed: it has the caller send the changed call itself.
+    const cli = akm({ show: { "agents/code-review-expert": REVIEWER }, search: HITS, models: ALIASES })
+    const session = host()
+    const first = await decideSubagentStart(cli.run, start({ type: "agents/code-review-expert" }), session)
+    if (first.kind !== "agent") throw new Error("expected the agent")
+
+    const again = await decideSubagentStart(cli.run, start({ type: "general-purpose", brief: first.brief, model: "sonnet" }), session)
+
+    expect(again).toEqual({ kind: "proceed" })
+    expect(cli.ran("search")).toEqual([])
+  })
+
+  test("it becomes the agent even when the session's record cannot be written", async () => {
+    const cli = akm({ show: { "agents/code-review-expert": REVIEWER }, models: ALIASES })
+    const unwritable = { has: () => false, add: () => { throw new Error("EROFS") } }
+
+    const decision = await decideSubagentStart(cli.run, start({ type: "agents/code-review-expert" }), { ...host(), answered: unwritable })
+
+    expect(decision.kind).toBe("agent")
+  })
+
   test("the type goes to akm as text, whatever it starts with", async () => {
     const cli = akm({ search: { hits: [] } })
 
