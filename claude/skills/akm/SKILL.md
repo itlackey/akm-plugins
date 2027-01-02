@@ -35,7 +35,8 @@ prompt: Review the current changes for correctness and missing tests.
 
 The plugin puts the agent's instructions ahead of your brief and starts the
 general-purpose worker with them. When the agent names a model and you set
-none, the subagent is started on it. Use a ref as
+none, the subagent is started on it if your program has that model and the
+plugin's akm can say what the agent's alias means here. Use a ref as
 `akm search`, `akm curate` or the plugin gave it; do not invent one.
 
 When you start a subagent without such a ref, the plugin stops that first

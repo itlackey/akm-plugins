@@ -959,12 +959,13 @@ const akmPlugin: Plugin = async ({ client, worktree, directory }, options) => {
   const answeredBriefs = new Map<string, Set<string>>()
   /**
    * Before the `task` tool starts a subagent (../claude/shared/subagent-start.ts). A stop is the tool's error,
-   * which the calling agent reads. With a `task_id` the call resumes a subagent and is left alone. The tool
-   * takes no model.
+   * which the calling agent reads. With a `task_id` the call resumes a subagent and is left alone. So is one with
+   * a `command`: OpenCode runs a slash command's subtask itself, so no agent made the call and a stop would only
+   * fail the command. The tool takes no model.
    */
   const beforeSubagent: NonNullable<Hooks["tool.execute.before"]> = async (input, output) => {
     const args = output.args as Record<string, unknown> | undefined
-    if (input.tool !== "task" || !args || typeof args !== "object" || args.task_id !== undefined) return
+    if (input.tool !== "task" || !args || typeof args !== "object" || args.task_id !== undefined || args.command !== undefined) return
     const text = (value: unknown) => (typeof value === "string" ? value : "")
     let decision: SubagentDecision
     try {

@@ -1676,10 +1676,12 @@ describe("akm-opencode plugin", () => {
       })
     }
 
-    it("a resumed task, and any other tool, are left alone", async () => {
+    it("a resumed task, a task a slash command started, and any other tool, are left alone", async () => {
       const hooks = await AkmPlugin(createPluginInput())
 
       await before(hooks, { description: "More", prompt: BRIEF, subagent_type: "general", task_id: "ses_child" }).done
+      // OpenCode runs a command's subtask itself: no agent made the call, so none could answer a stop.
+      await before(hooks, { description: "Review", prompt: BRIEF, subagent_type: "general", command: "review" }).done
       await before(hooks, { command: "ls", prompt: BRIEF }, "sub-1", "bash").done
 
       expect(execFileCalls.filter((c) => c.args[0] === "search" || c.args[0] === "show")).toEqual([])
